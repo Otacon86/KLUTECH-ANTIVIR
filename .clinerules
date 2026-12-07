@@ -1,0 +1,30 @@
+# Projekt-Regeln für KLUTECH ANTIVIR (MS-DOS 6.00 / Win95/98 / Win2000)
+
+## 1. Allgemeine Arbeitsweise & Sicherheit
+- Ändere immer nur so wenig Code wie nötig. Schreibe keine funktionierenden Module ohne explizite Aufforderung komplett um.
+- Prüfe bei jeder Änderung in gemeinsamen Dateien (`include/` oder `src/`), ob **alle** Zielplattformen betroffen sind:
+  1. `KAVDOS.EXE` (16-Bit MS-DOS 6.00, Large-Modell)
+  2. `KAVWIN.exe` (Windows 95/98 und Windows 2000)
+- Führe nach Code-Änderungen immer die Build-Prüfung (`wmake` und `wmake dos`) sowie vorhandene Tests in `tests/` aus, falls die Umgebung verfügbar ist.
+
+## 2. Compiler & C-Standard (Open Watcom V2)
+- Nutze striktes **ANSI C89 / C90**, damit Open Watcom V2 sowohl für 16-Bit DOS als auch für Win32 sauber kompiliert.
+- Deklariere alle Variablen immer am **Anfang eines Blocks** (`{ ... }`), niemals mitten im Code nach Anweisungen.
+- Verwende keine C99/C11-spezifischen Header (`<stdint.h>`, `<stdbool.h>`, `<inttypes.h>`), sofern sie nicht bereits im Projekt gekapselt sind. Nutze die im Projekt etablierten Typen.
+- Verwende klassische Blockkommentare `/* ... */` statt `//` in gemeinsam genutzten C-Dateien.
+
+## 3. MS-DOS 6.00 (16-Bit Large Model) Regeln
+- Halte alle Dateinamen und Verzeichnisse für DOS strikt im **8.3-Format** (maximal 8 Zeichen Name, 3 Zeichen Endung, Großbuchstaben).
+- Halte den **Stack-Verbrauch** in Funktionen extrem gering: Lege keine großen Arrays oder Puffer (z. B. > 512 Bytes) als lokale Variablen auf dem Stack an; nutze stattdessen dynamischen Speicher oder `static`/globale Puffer.
+- Beachte die Limits der `.dat`-Datenbank: maximal **256 Signaturen**, maximal **64 Bytes** pro Signatur, Format `NAME=HEXBYTES`.
+
+## 4. Windows 95/98 & Windows 2000 (W2K) Kompatibilität
+- `KAVWIN.exe` muss weiterhin nativ unter **Windows 95 und Windows 98** ohne zusätzliche Laufzeit-DLLs (wie `unicows.dll`) laufen.
+- Halte `_WIN32_WINNT` und `WINVER` für gemeinsame Win32-Dateien auf `0x0400` (Windows 95 / NT 4.0).
+- Verwende explizit die **ANSI-Win32-APIs** (`CreateFileA`, `FindFirstFileA`, `MessageBoxA`, etc.) oder sauber gekapselte Wrapper – stelle nicht pauschal auf Unicode (`W`-APIs) um.
+- Funktionen, die erst ab **Windows 2000** existieren (z. B. `GetFileSizeEx` oder neuere APIs), dürfen nicht statisch gelinkt werden. Lade sie bei Bedarf dynamisch über `GetModuleHandleA` + `GetProcAddress` mit Fallback für Win9x.
+- Behandle Zugriffsverweigerungen (`ERROR_ACCESS_DENIED`, z. B. bei `System Volume Information` unter Windows 2000/NTFS) sauber, sodass der Verzeichnis-Scan nicht abbricht, sondern die Datei/den Ordner überspringt und weiterläuft.
+
+## 5. Python-Tools (`tools/`)
+- Halte Skripte in `tools/` kompatibel ab **Python 3.8** und nutze ausschließlich die Python-Standardbibliothek (keine externen `pip`-Pakete voraussetzen).
+- Lade niemals automatisch Daten aus dem Internet (Offline-Prinzip für `update_db.bat` und alle Konverter).
