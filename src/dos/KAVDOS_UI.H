@@ -28,6 +28,8 @@ void kav_ui_update_progress(unsigned int percent,
 void kav_ui_show_result(const char *title,
                         const char *line1,
                         const char *line2);
+void kav_ui_set_database_line(const char *db_path, int in_xms,
+                              unsigned long sig_count);
 void scan_drive(const char *drive);
 void scan_manual_path(const char *path);
 

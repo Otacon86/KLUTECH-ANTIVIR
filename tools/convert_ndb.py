@@ -52,6 +52,22 @@ def _sanitize_sig_name(name: str, truncate: bool) -> Optional[str]:
     return cleaned
 
 
+def _extract_hex_pattern(pattern: str) -> Optional[str]:
+    candidate = pattern.strip()
+    if not candidate:
+        return None
+    if "??" in candidate or "*" in candidate or "?" in candidate:
+        blocks = re.findall(r"[0-9A-Fa-f]{16,}", candidate)
+        if not blocks:
+            return None
+        candidate = max(blocks, key=len)
+    if len(candidate) > 128 or len(candidate) % 2 != 0:
+        return None
+    if re.fullmatch(r"[0-9A-Fa-f]+", candidate) is None:
+        return None
+    return candidate.upper()
+
+
 def convert_ndb_files(
     sources: Iterable[Path],
     destination: Path,
@@ -81,6 +97,7 @@ def convert_ndb_files(
     converted = 0
     skipped = 0
     output_size = 0
+    seen_patterns = set()
     temporary_file = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="ascii",
@@ -154,13 +171,12 @@ def convert_ndb_files(
                                 continue
                             safe_name = _sanitize_sig_name(name, truncate=False)
 
+                        hex_pattern = _extract_hex_pattern(pattern)
                         if (
                             safe_name is None
-                            or offset != "*"
-                            or len(pattern) == 0
-                            or len(pattern) > 128
-                            or len(pattern) % 2 != 0
-                            or re.fullmatch(r"[0-9A-Fa-f]+", pattern) is None
+                            or offset not in ("*", "0")
+                            or hex_pattern is None
+                            or hex_pattern in seen_patterns
                             or (
                                 max_signatures is not None
                                 and converted >= max_signatures
@@ -169,7 +185,7 @@ def convert_ndb_files(
                             skipped += 1
                             continue
 
-                        signature_line = f"{safe_name}={pattern.upper()}\n"
+                        signature_line = f"{safe_name}={hex_pattern}\n"
                         if (
                             max_output_bytes is not None
                             and output_size + len(signature_line)
@@ -179,6 +195,7 @@ def convert_ndb_files(
                             continue
                         output_file.write(signature_line)
                         output_size += len(signature_line)
+                        seen_patterns.add(hex_pattern)
                         converted += 1
 
         if converted == 0:

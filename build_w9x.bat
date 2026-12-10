@@ -31,12 +31,6 @@ set "CFLAGS=-q -w4 -bt=nt -bw -mf -4 -os -s -I=SRC\COMMON"
 
 if not exist OBJ\WIN9X mkdir OBJ\WIN9X
 if not exist BIN\WIN9X mkdir BIN\WIN9X
-if not exist BIN\WIN9X\VIRENDB mkdir BIN\WIN9X\VIRENDB
-
-if exist virendb\KAVDOS.DAT copy /Y virendb\KAVDOS.DAT BIN\WIN9X\VIRENDB\ >nul
-if exist virendb\Kavext.hdb copy /Y virendb\Kavext.hdb BIN\WIN9X\VIRENDB\ >nul
-if exist virendb\Kavext.ndb copy /Y virendb\Kavext.ndb BIN\WIN9X\VIRENDB\ >nul
-if exist virendb\Kavwmini.dat copy /Y virendb\Kavwmini.dat BIN\WIN9X\VIRENDB\ >nul
 
 %WIN_RC% -q -r -bt=nt -fo=OBJ\WIN9X\KAVWIN.RES RES\KAVWIN.RC
 if errorlevel 1 (
@@ -79,3 +73,17 @@ echo ===========================================================================
 echo.
 
 pause
+```[cite: 12]
+
+<Steps>
+  <Step title="build_w9x.bat speichern und BIN\WIN9X\VIRENDB entfernen">
+    Speichere die Batch-Datei ab und lösche den bestehenden `VIRENDB`-Unterordner unter `BIN\WIN9X` falls vorhanden[cite: 12].
+    *Verification:* `BIN\WIN9X\VIRENDB` existiert nicht mehr, während `VIRENDB\` im Projektstamm unverändert bleibt[cite: 12].
+  </Step>
+  <Step title="Win9x-Build kurz durchlaufen lassen">
+    Starte `build_w9x.bat` und prüfe, ob `BIN\WIN9X\KAVWIN.EXE` und `BIN\WIN9X\KAVAUTO.EXE` sauber gebaut werden[cite: 12].
+    *Verification:* Am Ende erscheint `Win9x-Build erfolgreich abgeschlossen!` und `BIN\WIN9X\VIRENDB` wird nicht neu angelegt[cite: 12].
+  </Step>
+</Steps>
+
+Läuft `build_w9x.bat` damit sauber durch oder kommt noch eine Compiler-/Linker-Meldung?

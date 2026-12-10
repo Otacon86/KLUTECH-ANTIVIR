@@ -79,14 +79,22 @@ def find_clamav_tool(name: str) -> str:
 def find_cvd_files() -> list:
     if not CLAMAV_DIR.is_dir():
         return []
-    return sorted(
-        (
-            database
-            for database in CLAMAV_DIR.iterdir()
-            if database.is_file() and database.suffix.lower() == ".cvd"
-        ),
-        key=lambda database: database.name.lower(),
-    )
+    
+    # Custom sort key: daily.* files come before main.* files
+    def custom_sort_key(database: Path):
+        name_lower = database.name.lower()
+        if "daily" in name_lower:
+            # Priority 0 for 'daily'
+            return (0, name_lower)
+        # Priority 1 for all other files
+        return (1, name_lower)
+
+    files = [
+        database
+        for database in CLAMAV_DIR.iterdir()
+        if database.is_file() and (database.suffix.lower() == ".cvd" or database.suffix.lower() == ".cld")
+    ]
+    return sorted(files, key=custom_sort_key)
 
 
 @contextmanager

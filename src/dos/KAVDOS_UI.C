@@ -4,6 +4,9 @@
 #include <conio.h>
 #include <string.h>
 
+/* Forward declaration for INT86 instruction (i86.h prototype) */
+extern int int86(int, const union REGS *, union REGS *);
+
 #define KAV_UI_COLS 80
 #define KAV_UI_ROWS 25
 
@@ -164,7 +167,6 @@ void kav_ui_init_screen(void)
     vram_fill_rect(1, 1, 1, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
     sprintf(title, " KLUTECH ANTIVIR %s - MS-DOS Virenscanner", KAV_VERSION);
     vram_write_text(1, 1, 60, title, KAV_ATTR_FRAME);
-    vram_write_text(1, 63, 16, "ESC = Abbruch", KAV_ATTR_FRAME_TXT);
 
     /* Trennlinie unter Kopfzeile */
     vram_put_char(2, 0, KAV_CH_ML, KAV_ATTR_FRAME);
@@ -194,11 +196,10 @@ void kav_ui_init_screen(void)
     vram_draw_single_box(13, 2, 22, 77, KAV_ATTR_FRAME);
     vram_write_text(13, 4, 24, " Scan-Status & Zaehler ", KAV_ATTR_FRAME);
 
-    /* Fusszeile in Grau */
+    /* Fusszeile in Grau (max. 78 Zeichen, kein Zeilenumbruch) */
     vram_fill_rect(23, 1, 23, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
-    vram_write_text(23, 2, 74,
-                    "Datenbank-Zugriff strikt schreibgeschuetzt (rb). "
-                    "Auswahl: [0-4]",
+    vram_write_text(23, 2, 76,
+                    "DB-Zugriff:(rb) [keine DB geladen]       Wahl:[0-4]",
                     KAV_ATTR_FRAME);
 
     kav_ui_update_progress(0U, 0UL, 0UL, 0UL, "Bereit.", "");
@@ -344,6 +345,31 @@ void kav_ui_show_result(const char *title,
     vram_write_padded(20, 4, 71, line1 != NULL ? line1 : "", KAV_ATTR_TEXT);
     vram_write_padded(21, 4, 71, line2 != NULL ? line2 : "", KAV_ATTR_HINT);
     (void)getch();
+}
+
+void kav_ui_set_database_line(const char *db_path, int in_xms,
+                              unsigned long sig_count)
+{
+    char line[80];
+    const char *mem;
+    unsigned int len;
+
+    mem = in_xms ? "XMS" : "RAM ";
+    if (db_path != NULL && db_path[0] != '\0') {
+        sprintf(line, "DB-Zugriff:(rb) %-22.22s [%s] %lu Sig. [0-4]",
+                db_path, mem, sig_count);
+    } else {
+        sprintf(line, "DB-Zugriff:(rb) [keine DB geladen]       Wahl:[0-4]");
+    }
+
+    /* Auf maximal 76 Zeichen kuerzen (Spalte 2..77 auf Zeile 23) */
+    len = 0;
+    while (len < 76U && line[len] != '\0') {
+        ++len;
+    }
+    line[len] = '\0';
+
+    vram_write_text(23, 2, 76, line, KAV_ATTR_FRAME);
 }
 
 

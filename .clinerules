@@ -3,9 +3,10 @@
 ## 1. Allgemeine Arbeitsweise & Sicherheit
 - Ändere immer nur so wenig Code wie nötig. Schreibe keine funktionierenden Module ohne explizite Aufforderung komplett um.
 - Prüfe bei jeder Änderung in gemeinsamen Dateien (`include/` oder `src/`), ob **alle** Zielplattformen betroffen sind:
-  1. `KAVDOS.EXE` (16-Bit MS-DOS 6.00, Large-Modell)
-  2. `KAVWIN.exe` (Windows 95/98 und Windows 2000)
-- Führe nach Code-Änderungen immer die Build-Prüfung (`wmake` und `wmake dos`) sowie vorhandene Tests in `tests/` aus, falls die Umgebung verfügbar ist.
+  1. `KAVDOS.EXE` (MS-DOS ab 6.00, i386+, ab 4 MB RAM, XMS-Speicher)
+  2. `KAVWIN.exe` / `KAVAUTO.exe` (Windows 95/98 ab i486 und mindestens 16 MB RAM sowie Windows 2000/XP-Zweig)
+- Führe nach Code-Änderungen immer die Build-Prüfung (`& .\build_dos.bat` bzw. `wmake -h`) sowie vorhandene Tests in `tests/` aus, falls die Umgebung verfügbar ist.
+- Halte alle Build-Zwischendateien (`.obj`, `.err`) in `OBJ\` (bzw. `OBJ\DOS`) und die fertigen Programme unter `BIN\DOS\`, `BIN\WIN9X\` und `BIN\W2K\`. Im Hauptverzeichnis dürfen keine `.obj`- oder `.err`-Dateien verbleiben.
 
 ## 2. Compiler & C-Standard (Open Watcom V2)
 - Nutze striktes **ANSI C89 / C90**, damit Open Watcom V2 sowohl für 16-Bit DOS als auch für Win32 sauber kompiliert.
@@ -13,13 +14,15 @@
 - Verwende keine C99/C11-spezifischen Header (`<stdint.h>`, `<stdbool.h>`, `<inttypes.h>`), sofern sie nicht bereits im Projekt gekapselt sind. Nutze die im Projekt etablierten Typen.
 - Verwende klassische Blockkommentare `/* ... */` statt `//` in gemeinsam genutzten C-Dateien.
 
-## 3. MS-DOS 6.00 (16-Bit Large Model) Regeln
+## 3. MS-DOS (`KAVDOS`) Regeln
+- Zielplattform für `KAVDOS`: MS-DOS ab 6.00, `i386+`-Prozessor und mindestens 4 MB RAM.
 - Halte alle Dateinamen und Verzeichnisse für DOS strikt im **8.3-Format** (maximal 8 Zeichen Name, 3 Zeichen Endung, Großbuchstaben).
-- Halte den **Stack-Verbrauch** in Funktionen extrem gering: Lege keine großen Arrays oder Puffer (z. B. > 512 Bytes) als lokale Variablen auf dem Stack an; nutze stattdessen dynamischen Speicher oder `static`/globale Puffer.
-- Beachte die Limits der `.dat`-Datenbank: maximal **256 Signaturen**, maximal **64 Bytes** pro Signatur, Format `NAME=HEXBYTES`.
+- Halte den **Stack-Verbrauch** in Funktionen extrem gering: Lege keine großen Arrays oder Puffer (z. B. > 512 Bytes) als lokale Variablen auf dem Stack an; nutze stattdessen dynamischen Speicher, `static`/globale Puffer oder XMS.
+- Lade die Signaturdatenbank (`TESTDOS.DAT` / `KAVDOS.DAT`) beim Start schreibgeschützt (`"rb"`) in den XMS-Speicher. Fehlt XMS (`HIMEM.SYS`) oder reicht der freie XMS-Speicher nicht, baue keinen Fallback in den konventionellen Speicher, sondern zeige eine klare Meldung (`HIMEM.SYS`) an und halte das Menü bedienbar.
+- Oberfläche (`0xB800`, 80x25): komplett auf Deutsch, blauer Hintergrund mit grauem Rahmen, zentrierter Textausrichtung ohne Rahmenversatz, Prozentbalken, Zählern sowie Anzeige von Datenbankname und Signaturanzahl.
 
 ## 4. Windows 95/98 & Windows 2000 (W2K) Kompatibilität
-- `KAVWIN.exe` muss weiterhin nativ unter **Windows 95 und Windows 98** ohne zusätzliche Laufzeit-DLLs (wie `unicows.dll`) laufen.
+- `KAVWIN.exe` und `KAVAUTO.exe` müssen für Windows 95/98 (ab `i486` und mindestens 16 MB RAM) ohne zusätzliche Laufzeit-DLLs (wie `unicows.dll`) laufen; der W2K-Zweig deckt Windows 2000 und Windows XP ab.
 - Halte `_WIN32_WINNT` und `WINVER` für gemeinsame Win32-Dateien auf `0x0400` (Windows 95 / NT 4.0).
 - Verwende explizit die **ANSI-Win32-APIs** (`CreateFileA`, `FindFirstFileA`, `MessageBoxA`, etc.) oder sauber gekapselte Wrapper – stelle nicht pauschal auf Unicode (`W`-APIs) um.
 - Funktionen, die erst ab **Windows 2000** existieren (z. B. `GetFileSizeEx` oder neuere APIs), dürfen nicht statisch gelinkt werden. Lade sie bei Bedarf dynamisch über `GetModuleHandleA` + `GetProcAddress` mit Fallback für Win9x.
@@ -33,5 +36,5 @@
 - Nutze im Terminal standardmäßig **PowerShell** und keine `cmd.exe`-Syntax (kein `%VAR%`, kein `&&` in Windows PowerShell 5.1; nutze `$env:VAR` und `;` bzw. getrennte Zeilen).
 - Vor dem Aufruf von `wmake`, `wcl386` oder `wcc386` in PowerShell immer sicherstellen, dass `D:\WATCOM` gesetzt und im `PATH` enthalten ist:
   `$env:WATCOM = "D:\WATCOM"; $env:PATH = "D:\WATCOM\BINNT;D:\WATCOM\BINNT64;$env:PATH"`
-- Starte `.bat`-Skripte aus PowerShell sauber mit `& .\skript.bat` und prüfe nach jedem Befehl `$LASTEXITCODE`.
+- Starte `.bat`-Skripte aus PowerShell sauber mit `& .\skript.bat` und prüfe nach jedem Befehl `$LASTEXITCODE`. Nutze bei `wmake` stets `-h` (`wmake -h`), damit bei Fehlern keine interaktive `[Yes/No] ?`-Rückfrage den Lauf blockiert.
 - Verwende keine Linux-/Unix-Befehle ohne Prüfung und fange fehlgeschlagene Befehle direkt ab, statt blind weiterzumachen.
