@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include "kav.h"
+#include "crash.h"
 #include "kavres.h"
 
 #ifndef FILE_ATTRIBUTE_REPARSE_POINT
@@ -10,15 +11,19 @@
 #endif
 
 #define KAVAUTO_CLASS "KAVAUTOHiddenWindow"
+#define KAVAUTO_SPLASH_CLASS "KAVAUTOSplashWindow"
 #define KAVAUTO_TRAY_ID 1
 #define KAVAUTO_TRAY_MESSAGE (WM_USER + 101)
 #define KAVAUTO_MAX_PATHS 8
 #define KAVAUTO_MAX_FILE_SIZE (4UL * 1024UL * 1024UL)
+#define KAVAUTO_MAX_SCAN_DEPTH 32U
 #define KAVAUTO_MENU_TOGGLE 2001
 #define KAVAUTO_MENU_START_KAV 2002
 #define KAVAUTO_MENU_EXIT 2003
 
 static HWND g_window;
+static HWND g_splash;
+static HWND g_splash_label;
 static HINSTANCE g_instance;
 static NOTIFYICONDATAA g_tray;
 static char g_paths[KAVAUTO_MAX_PATHS][MAX_PATH];
@@ -27,8 +32,9 @@ static unsigned int g_path_count;
 static unsigned int g_notification_count;
 static KavSignature *g_signatures;
 static unsigned long g_signature_count;
-static char g_database_name[MAX_PATH];
+static char g_database_dir[MAX_PATH];
 static int g_extended_database;
+static int g_startup_phase;
 static int g_monitoring;
 static int g_quitting;
 static int g_shutting_down;
@@ -55,10 +61,96 @@ static int pump_messages(void)
     return g_shutting_down || g_quitting;
 }
 
-static int scan_progress(const char *status, const char *file_name,
-                         unsigned long current, unsigned long total,
-                         unsigned long files_checked,
-                         unsigned long matches, void *context)
+static void show_startup_status(const char *text)
+{
+    HFONT font;
+
+    if (!g_startup_phase || text == NULL || text[0] == '\0') {
+        return;
+    }
+    if (g_splash == NULL) {
+        WNDCLASSA wc;
+        int screen_w;
+        int screen_h;
+        int win_w;
+        int win_h;
+
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = g_instance;
+        wc.hIcon = LoadIconA(g_instance, MAKEINTRESOURCEA(IDI_KAVAUTO));
+        wc.hCursor = LoadCursorA(NULL, IDC_APPSTARTING);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = KAVAUTO_SPLASH_CLASS;
+        (void)RegisterClassA(&wc);
+
+        win_w = 300;
+        win_h = 74;
+        screen_w = GetSystemMetrics(SM_CXSCREEN);
+        screen_h = GetSystemMetrics(SM_CYSCREEN);
+        g_splash = CreateWindowExA(
+            WS_EX_TOPMOST, KAVAUTO_SPLASH_CLASS,
+            "Klutech Antivir 2027 " KAV_VERSION,
+            WS_POPUP | WS_CAPTION | WS_VISIBLE,
+            (screen_w - win_w) / 2, (screen_h - win_h) / 2,
+            win_w, win_h, NULL, NULL, g_instance, NULL);
+        if (g_splash != NULL) {
+            g_splash_label = CreateWindowExA(
+                0, "STATIC", text,
+                WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                14, 20, win_w - 28, 30,
+                g_splash, NULL, g_instance, NULL);
+            font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+            if (g_splash_label != NULL && font != NULL) {
+                SendMessageA(g_splash_label, WM_SETFONT,
+                             (WPARAM)font, TRUE);
+            }
+        }
+    } else if (g_splash_label != NULL && IsWindow(g_splash_label)) {
+        SetWindowTextA(g_splash_label, text);
+    }
+    if (g_splash != NULL && IsWindow(g_splash)) {
+        ShowWindow(g_splash, SW_SHOW);
+        UpdateWindow(g_splash);
+    }
+    (void)pump_messages();
+}
+
+static void close_startup_status(void)
+{
+    g_startup_phase = 0;
+    if (g_splash != NULL) {
+        if (IsWindow(g_splash)) {
+            ShowWindow(g_splash, SW_HIDE);
+            DestroyWindow(g_splash);
+        }
+        g_splash = NULL;
+    }
+    g_splash_label = NULL;
+    (void)pump_messages();
+}
+
+static int startup_progress(const char *status, const char *file_name,
+                            unsigned long current, unsigned long total,
+                            unsigned long files_checked,
+                            unsigned long matches, void *context)
+{
+    (void)file_name;
+    (void)current;
+    (void)total;
+    (void)files_checked;
+    (void)matches;
+    (void)context;
+    if (g_startup_phase && status != NULL && status[0] != '\0') {
+        show_startup_status(status);
+    }
+    return pump_messages();
+}
+
+static int background_progress(const char *status, const char *file_name,
+                               unsigned long current, unsigned long total,
+                               unsigned long files_checked,
+                               unsigned long matches, void *context)
 {
     (void)status;
     (void)file_name;
@@ -77,6 +169,9 @@ static int append_path(char output[MAX_PATH], const char *parent,
     size_t name_length;
     size_t separator_length;
 
+    if (output == NULL || parent == NULL || name == NULL) {
+        return 0;
+    }
     parent_length = strlen(parent);
     name_length = strlen(name);
     separator_length = 0;
@@ -161,6 +256,10 @@ static int configured_path(const char *source, char path[MAX_PATH])
     char directory[MAX_PATH];
     char combined[MAX_PATH];
 
+    if (source == NULL || source[0] == '\0') {
+        kav_set_database_error(source, "empty path", ERROR_INVALID_NAME);
+        return 0;
+    }
     if (source[0] == '\\' || source[0] == '/' || source[1] == ':') {
         return normalize_path(source, path);
     }
@@ -225,10 +324,7 @@ static int parent_directory(char path[MAX_PATH])
 static int has_database_directory(const char *parent, char path[MAX_PATH],
                                   DWORD *error)
 {
-    int result;
-
-    result = check_database_directory(parent, KAV_DATABASE_DIR, path, error);
-    return result;
+    return check_database_directory(parent, KAV_DATABASE_DIR, path, error);
 }
 
 static int select_database_working_directory(void)
@@ -240,15 +336,8 @@ static int select_database_working_directory(void)
     DWORD error;
     int result;
 
-    result = has_database_directory("", database_path, &error);
-    if (result == 1) {
-        return 1;
-    }
-    if (result < 0) {
-        kav_set_database_error(database_path, "GetFileAttributesA failed",
-                               error);
-        return 0;
-    }
+    crash_set_step("select_db_dir");
+    g_database_dir[0] = '\0';
     if (!application_directory(application_dir)) {
         error = GetLastError();
         kav_set_database_error("GetModuleFileNameA",
@@ -261,6 +350,8 @@ static int select_database_working_directory(void)
         result = has_database_directory(candidate, database_path, &error);
         if (result == 1) {
             if (SetCurrentDirectoryA(candidate)) {
+                lstrcpynA(g_database_dir, database_path,
+                          sizeof(g_database_dir));
                 return 1;
             }
             error = GetLastError();
@@ -276,6 +367,16 @@ static int select_database_working_directory(void)
         if (!parent_directory(candidate)) {
             break;
         }
+    }
+    result = has_database_directory("", database_path, &error);
+    if (result == 1) {
+        lstrcpynA(g_database_dir, database_path, sizeof(g_database_dir));
+        return 1;
+    }
+    if (result < 0) {
+        kav_set_database_error(database_path, "GetFileAttributesA failed",
+                               error);
+        return 0;
     }
     if (!append_path(candidate, application_dir, KAV_DATABASE_DIR)) {
         lstrcpynA(candidate, application_dir, MAX_PATH);
@@ -312,6 +413,9 @@ static int eligible_extension(const char *name)
 {
     const char *dot;
 
+    if (name == NULL) {
+        return 0;
+    }
     dot = strrchr(name, '.');
     if (dot == NULL) {
         return 0;
@@ -349,9 +453,13 @@ static int set_default_paths(char defaults[KAVAUTO_MAX_PATHS][MAX_PATH])
 
 static void report_debug_message(const char *message)
 {
+    if (message == NULL) {
+        return;
+    }
     OutputDebugStringA("KAVAUTO: ");
     OutputDebugStringA(message);
     OutputDebugStringA("\r\n");
+    crash_log("KAVAUTO", "%s", message);
 }
 
 static int load_watch_paths(const char *ini_path)
@@ -368,6 +476,7 @@ static int load_watch_paths(const char *ini_path)
     DWORD length;
     int already_covered;
 
+    crash_set_step("load_watch_paths");
     if (!set_default_paths(defaults)) {
         report_debug_message("Windows- oder Temp-Pfad konnte nicht ermittelt "
                              "werden.");
@@ -389,7 +498,7 @@ static int load_watch_paths(const char *ini_path)
         if (!configured_path(configured, normalized)) {
             report_debug_message("Ein Pfad in KAVAUTO.INI ist ungueltig oder "
                                  "zu lang.");
-            return 0;
+            continue;
         }
         attributes = GetFileAttributesA(normalized);
         if (attributes == INVALID_FILE_ATTRIBUTES) {
@@ -400,7 +509,7 @@ static int load_watch_paths(const char *ini_path)
             wsprintfA(message,
                       "Ueberwachter Ordner '%s' konnte nicht geprueft "
                       "werden (GetLastError=%lu).",
-                      normalized, error);
+                      normalized, (unsigned long)error);
             report_debug_message(message);
             return 0;
         }
@@ -434,6 +543,7 @@ static int load_watch_paths(const char *ini_path)
         report_debug_message("Keiner der Ueberwachungspfade ist vorhanden.");
         return 0;
     }
+    crash_log("KAVAUTO", "Watch paths loaded: %u", g_path_count);
     return 1;
 }
 
@@ -488,34 +598,52 @@ static int load_database(void)
     const char *database_error;
     unsigned long signature_count;
 
-    has_hdb = contains_database_file(KAV_DATABASE_DIR, "KAVEXT.HDB");
-    has_ndb = contains_database_file(KAV_DATABASE_DIR, "KAVEXT.NDB");
+    crash_set_step("load_database");
+    show_startup_status("Wird geladen...");
+    database_date[0] = '\0';
+    if (g_database_dir[0] == '\0' &&
+        !application_path(KAV_DATABASE_DIR, g_database_dir)) {
+        database_error = kav_get_database_error();
+        if (database_error != NULL) {
+            lstrcpynA(error_message, database_error, sizeof(error_message));
+            report_debug_message(error_message);
+            close_startup_status();
+            MessageBoxA(NULL, error_message, KAV_APP_NAME,
+                        MB_OK | MB_ICONERROR);
+        }
+        return 0;
+    }
+    has_hdb = contains_database_file(g_database_dir, "KAVEXT.HDB");
+    has_ndb = contains_database_file(g_database_dir, "KAVEXT.NDB");
     if (has_hdb < 0 || has_ndb < 0) {
         database_error = kav_get_database_error();
         if (database_error != NULL) {
             lstrcpynA(error_message, database_error, sizeof(error_message));
             report_debug_message(error_message);
+            close_startup_status();
             MessageBoxA(NULL, error_message, KAV_APP_NAME,
                         MB_OK | MB_ICONERROR);
         }
         return 0;
     }
     if (has_hdb || has_ndb) {
-        lstrcpyA(g_database_name, KAV_DATABASE_DIR);
         signature_count = 0;
-        if (kav_count_clamav_signatures(g_database_name, &signature_count,
-                                        NULL, NULL) != KAV_SCAN_OK) {
+        show_startup_status("Lade KAVEXT...");
+        if (kav_count_clamav_signatures(g_database_dir, &signature_count,
+                                        startup_progress,
+                                        NULL) != KAV_SCAN_OK) {
             database_error = kav_get_database_error();
             if (database_error != NULL) {
-                lstrcpynA(error_message, database_error,
-                          sizeof(error_message));
+                lstrcpynA(error_message, database_error, sizeof(error_message));
                 report_debug_message(error_message);
+                close_startup_status();
                 MessageBoxA(NULL, error_message, KAV_APP_NAME,
                             MB_OK | MB_ICONERROR);
             }
             return 0;
         }
         g_extended_database = 1;
+        crash_log("KAVAUTO", "Extended DB loaded (%lu sigs)", signature_count);
         return 1;
     }
     if (kav_load_default_signatures(&g_signatures, &g_signature_count,
@@ -524,11 +652,14 @@ static int load_database(void)
         if (database_error != NULL) {
             lstrcpynA(error_message, database_error, sizeof(error_message));
             report_debug_message(error_message);
+            close_startup_status();
             MessageBoxA(NULL, error_message, KAV_APP_NAME,
                         MB_OK | MB_ICONERROR);
         }
         return 0;
     }
+    crash_log("KAVAUTO", "Default DB loaded (%lu sigs, date=%s)",
+              g_signature_count, database_date);
     return 1;
 }
 
@@ -537,7 +668,11 @@ static void stop_notifications(void)
     unsigned int index;
 
     for (index = 0; index < g_notification_count; ++index) {
-        FindCloseChangeNotification(g_notifications[index]);
+        if (g_notifications[index] != NULL &&
+            g_notifications[index] != INVALID_HANDLE_VALUE) {
+            FindCloseChangeNotification(g_notifications[index]);
+        }
+        g_notifications[index] = NULL;
     }
     g_notification_count = 0;
     g_monitoring = 0;
@@ -551,6 +686,7 @@ static int start_notifications(void)
     DWORD error;
     char message[MAX_PATH + 128];
 
+    crash_set_step("start_notifications");
     stop_notifications();
     for (index = 0; index < g_path_count; ++index) {
         attributes = GetFileAttributesA(g_paths[index]);
@@ -562,7 +698,7 @@ static int start_notifications(void)
             wsprintfA(message,
                       "Ueberwachter Ordner '%s' konnte nicht geprueft "
                       "werden (GetLastError=%lu).",
-                      g_paths[index], error);
+                      g_paths[index], (unsigned long)error);
             report_debug_message(message);
             stop_notifications();
             return 0;
@@ -586,7 +722,7 @@ static int start_notifications(void)
             wsprintfA(message,
                       "Aenderungsbenachrichtigung fuer '%s' konnte nicht "
                       "gestartet werden (GetLastError=%lu).",
-                      g_paths[index], error);
+                      g_paths[index], (unsigned long)error);
             report_debug_message(message);
             stop_notifications();
             return 0;
@@ -602,6 +738,7 @@ static int start_notifications(void)
         return 0;
     }
     g_monitoring = 1;
+    crash_log("KAVAUTO", "Monitoring active on %u path(s)", g_path_count);
     return 1;
 }
 
@@ -609,8 +746,8 @@ static void report_scan_error(const char *path)
 {
     char message[MAX_PATH + 96];
 
-    wsprintfA(message, "Datei oder Ordner konnte nicht geprueft werden:\n%s",
-              path);
+    wsprintfA(message, "Datei oder Ordner konnte nicht geprueft werden: %s",
+              path == NULL ? "(null)" : path);
     report_debug_message(message);
 }
 
@@ -621,14 +758,23 @@ static void handle_finding(const char *path, const char *signature_name)
     const char *base_name;
     const char *forward_slash;
     const char *dot;
+    const char *safe_sig;
     int answer;
     size_t prefix_length;
+
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    crash_set_step("handle_finding");
+    safe_sig = (signature_name != NULL && signature_name[0] != '\0')
+                   ? signature_name : "unbekannt";
+    crash_log("KAVAUTO", "Finding: %s [%s]", path, safe_sig);
 
     wsprintfA(message,
               "Bedrohung erkannt:\n%s\nSignatur: %s\n\n"
               "Ja: in .VIR umbenennen\nNein: Datei loeschen\n"
               "Abbrechen: Datei belassen",
-              path, signature_name[0] == '\0' ? "unbekannt" : signature_name);
+              path, safe_sig);
     answer = MessageBoxA(g_window, message, KAV_APP_NAME,
                          MB_YESNOCANCEL | MB_SYSTEMMODAL | MB_ICONWARNING);
     if (g_shutting_down || g_quitting) {
@@ -643,7 +789,7 @@ static void handle_finding(const char *path, const char *signature_name)
         }
         base_name = base_name == NULL ? path : base_name + 1;
         dot = strrchr(base_name, '.');
-        if (dot == NULL) {
+        if (dot == NULL || dot == base_name) {
             report_scan_error(path);
             return;
         }
@@ -667,13 +813,14 @@ static void handle_finding(const char *path, const char *signature_name)
 static void remember_first_error(char first_error[MAX_PATH],
                                  const char *path)
 {
-    if (first_error[0] == '\0') {
+    if (first_error[0] == '\0' && path != NULL) {
         lstrcpynA(first_error, path, MAX_PATH);
     }
 }
 
 static void scan_directory(const char *directory,
-                           char first_error[MAX_PATH])
+                           char first_error[MAX_PATH],
+                           unsigned int depth)
 {
     char search_path[MAX_PATH];
     char file_path[MAX_PATH];
@@ -681,6 +828,14 @@ static void scan_directory(const char *directory,
     WIN32_FIND_DATAA find_data;
     HANDLE search;
     DWORD error;
+
+    if (directory == NULL || directory[0] == '\0') {
+        return;
+    }
+    if (depth >= KAVAUTO_MAX_SCAN_DEPTH) {
+        remember_first_error(first_error, directory);
+        return;
+    }
 
     if (pump_messages()) {
         return;
@@ -711,20 +866,21 @@ static void scan_directory(const char *directory,
             continue;
         }
         if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            scan_directory(file_path, first_error);
+            scan_directory(file_path, first_error, depth + 1U);
         } else if (eligible_extension(find_data.cFileName) &&
                    find_data.nFileSizeHigh == 0 &&
                    find_data.nFileSizeLow <= KAVAUTO_MAX_FILE_SIZE) {
             int matches;
             int result;
-            DWORD error;
+            DWORD scan_error;
 
             matches = 0;
             signature_name[0] = '\0';
+            SetLastError(NO_ERROR);
             if (g_extended_database) {
                 result = kav_scan_file_with_name(
-                    file_path, g_database_name, &matches, signature_name,
-                    sizeof(signature_name), scan_progress, NULL);
+                    file_path, g_database_dir, &matches, signature_name,
+                    sizeof(signature_name), background_progress, NULL);
             } else {
                 result = kav_scan_signature_file(
                     file_path, g_signatures, g_signature_count, &matches,
@@ -734,12 +890,9 @@ static void scan_directory(const char *directory,
                 break;
             }
             if (result != KAV_SCAN_OK) {
-                error = GetLastError();
-                if (error == ERROR_SHARING_VIOLATION ||
-                    error == ERROR_ACCESS_DENIED) {
-                    continue;
-                }
-                if (GetFileAttributesA(file_path) != INVALID_FILE_ATTRIBUTES) {
+                scan_error = GetLastError();
+                if (scan_error != ERROR_SHARING_VIOLATION &&
+                    scan_error != ERROR_ACCESS_DENIED) {
                     remember_first_error(first_error, file_path);
                 }
             } else if (matches != 0) {
@@ -761,33 +914,46 @@ static void scan_watched_path(const char *path)
     char first_error[MAX_PATH];
     char message[MAX_PATH + 96];
 
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    crash_set_step("scan_watched_path");
     first_error[0] = '\0';
-    scan_directory(path, first_error);
+    scan_directory(path, first_error, 0U);
     if (first_error[0] != '\0') {
-        wsprintfA(message, "KAVAUTO: Datei oder Ordner uebersprungen: %s\n",
+        wsprintfA(message, "Datei oder Ordner uebersprungen: %s",
                   first_error);
-        OutputDebugStringA(message);
+        report_debug_message(message);
     }
 }
 
 static int add_tray_icon(HWND window)
 {
+    HICON icon;
+    int added;
+
+    crash_set_step("add_tray_icon");
     memset(&g_tray, 0, sizeof(g_tray));
+    icon = (HICON)LoadImageA(
+        g_instance, MAKEINTRESOURCEA(IDI_KAVAUTO), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED);
+    if (icon == NULL) {
+        crash_log("KAVAUTO", "LoadImageA failed for IDI_KAVAUTO (err=%lu)",
+                  (unsigned long)GetLastError());
+        return 0;
+    }
     g_tray.cbSize = (DWORD)(offsetof(NOTIFYICONDATAA, szTip) + 64U);
     g_tray.hWnd = window;
     g_tray.uID = KAVAUTO_TRAY_ID;
     g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_tray.uCallbackMessage = KAVAUTO_TRAY_MESSAGE;
-    g_tray.hIcon = (HICON)LoadImageA(
-        g_instance, MAKEINTRESOURCEA(IDI_KAVAUTO), IMAGE_ICON,
-        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
-        LR_DEFAULTCOLOR | LR_SHARED);
-    if (g_tray.hIcon == NULL) {
-        return 0;
-    }
-    lstrcpynA(g_tray.szTip, "KAVAUTO KAV " KAV_VERSION,
-              sizeof(g_tray.szTip));
-    return Shell_NotifyIconA(NIM_ADD, &g_tray) != 0;
+    g_tray.hIcon = icon;
+    lstrcpynA(g_tray.szTip, "KAVAUTO " KAV_VERSION, sizeof(g_tray.szTip));
+    added = Shell_NotifyIconA(NIM_ADD, &g_tray) != 0;
+    crash_log("KAVAUTO", "Tray icon hwnd=%p hicon=%p added=%d",
+              (void *)window, (void *)icon, added);
+    return added;
 }
 
 static void show_context_menu(HWND window)
@@ -796,6 +962,7 @@ static void show_context_menu(HWND window)
     POINT cursor;
     UINT command;
 
+    crash_set_step("context_menu");
     menu = CreatePopupMenu();
     if (menu == NULL) {
         report_debug_message("Kontextmenue konnte nicht erstellt werden.");
@@ -841,12 +1008,14 @@ static void show_context_menu(HWND window)
         } else {
             result = ShellExecuteA(window, "open", kavwin_path,
                                    NULL, NULL, SW_SHOWNORMAL);
-            if ((long)result <= 32L) {
+            if ((DWORD_PTR)result <= 32U) {
                 report_debug_message("KAVWIN.EXE konnte nicht gestartet "
                                      "werden.");
             }
         }
     } else if (command == KAVAUTO_MENU_EXIT) {
+        g_quitting = 1;
+        stop_notifications();
         DestroyWindow(window);
     }
 }
@@ -862,11 +1031,13 @@ static LRESULT CALLBACK kavauto_window_proc(HWND window, UINT message,
     }
     switch (message) {
     case WM_CLOSE:
+        crash_set_step("WM_CLOSE");
         g_quitting = 1;
         stop_notifications();
         DestroyWindow(window);
         return 0;
     case WM_QUERYENDSESSION:
+        crash_set_step("WM_QUERYENDSESSION");
         if (!g_shutting_down) {
             g_resume_monitoring = g_monitoring;
         }
@@ -874,6 +1045,7 @@ static LRESULT CALLBACK kavauto_window_proc(HWND window, UINT message,
         stop_notifications();
         return TRUE;
     case WM_ENDSESSION:
+        crash_set_step("WM_ENDSESSION");
         if (wparam != 0) {
             g_shutting_down = 1;
             g_quitting = 1;
@@ -890,6 +1062,7 @@ static LRESULT CALLBACK kavauto_window_proc(HWND window, UINT message,
         }
         return 0;
     case WM_DESTROY:
+        crash_set_step("WM_DESTROY");
         g_quitting = 1;
         stop_notifications();
         Shell_NotifyIconA(NIM_DELETE, &g_tray);
@@ -907,6 +1080,7 @@ static int run_event_loop(void)
     MSG message;
     char error_message[MAX_PATH + 128];
 
+    crash_set_step("run_event_loop");
     while (!g_quitting) {
         result = MsgWaitForMultipleObjects(g_notification_count,
                                            g_notifications, FALSE, INFINITE,
@@ -918,7 +1092,7 @@ static int run_event_loop(void)
                 wsprintfA(error_message,
                           "Dateiueberwachung fuer '%s' konnte nicht neu "
                           "aktiviert werden (GetLastError=%lu).",
-                          g_paths[index], error);
+                          g_paths[index], (unsigned long)error);
                 report_debug_message(error_message);
                 return 1;
             }
@@ -952,28 +1126,44 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance,
     char error_message[MAX_PATH + 200];
     const char *database_error;
     int result;
-    MSG message;
 
     (void)previous_instance;
     (void)command_line;
     (void)show_command;
+
+    crash_log_init("KAVAUTO");
+    crash_set_step("init");
+    crash_install_handler();
+    crash_log("KAVAUTO", "KAVAUTO starting");
+
     g_signature_count = 0;
     g_signatures = NULL;
+    g_database_dir[0] = '\0';
     g_extended_database = 0;
+    g_startup_phase = 1;
     g_notification_count = 0;
     g_monitoring = 0;
     g_quitting = 0;
     g_shutting_down = 0;
     g_resume_monitoring = 0;
+    g_splash = NULL;
+    g_splash_label = NULL;
+    g_instance = instance;
+
+    CoInitialize(NULL);
+    show_startup_status("Wird geladen...");
 
     if (!application_path("KAVAUTO.INI", ini_path)) {
         const char *path_error;
 
         path_error = kav_get_database_error();
         if (path_error != NULL) {
+            report_debug_message(path_error);
+            close_startup_status();
             MessageBoxA(NULL, path_error, KAV_APP_NAME,
                         MB_OK | MB_ICONERROR);
         }
+        CoUninitialize();
         return 1;
     }
     if (!select_database_working_directory()) {
@@ -986,29 +1176,41 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance,
                       sizeof(error_message));
         }
         report_debug_message(error_message);
+        close_startup_status();
         MessageBoxA(NULL, error_message, KAV_APP_NAME,
                     MB_OK | MB_ICONERROR);
+        CoUninitialize();
         return 1;
     }
     if (!load_watch_paths(ini_path) || !load_database()) {
+        close_startup_status();
         kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
+    crash_set_step("create_window");
+    crash_log("KAVAUTO", "KAVAUTO loaded");
+
     memset(&window_class, 0, sizeof(window_class));
     window_class.lpfnWndProc = kavauto_window_proc;
     window_class.hInstance = instance;
-    g_instance = instance;
     window_class.hIcon = LoadIconA(instance, MAKEINTRESOURCEA(IDI_KAVAUTO));
     if (window_class.hIcon == NULL) {
         report_debug_message("KAVAUTO-Icon konnte nicht geladen werden.");
+        close_startup_status();
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
     window_class.lpszClassName = KAVAUTO_CLASS;
     if (RegisterClassA(&window_class) == 0) {
         report_debug_message("Fensterklasse konnte nicht registriert werden.");
+        close_startup_status();
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
     g_window = CreateWindowExA(0, KAVAUTO_CLASS, KAV_APP_NAME, WS_POPUP,
@@ -1016,27 +1218,45 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance,
     if (g_window == NULL) {
         report_debug_message("Verdecktes Tray-Fenster konnte nicht erstellt "
                              "werden.");
+        close_startup_status();
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
     if (!add_tray_icon(g_window)) {
         report_debug_message("System-Tray-Icon konnte nicht erstellt werden.");
+        close_startup_status();
         DestroyWindow(g_window);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
     if (!start_notifications()) {
+        close_startup_status();
         DestroyWindow(g_window);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
+        CoUninitialize();
         return 1;
     }
+
+    /* Ladefenster sofort komplett schliessen, sobald das Tray-Icon steht */
+    close_startup_status();
+
+    crash_log("KAVAUTO", "KAVAUTO entering event loop");
     result = run_event_loop();
-    if (IsWindow(g_window)) {
+    crash_set_step("shutdown");
+    close_startup_status();
+    if (g_window != NULL && IsWindow(g_window)) {
         DestroyWindow(g_window);
+        g_window = NULL;
     }
-    while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE)) {
-    }
+    pump_messages();
+    crash_log("KAVAUTO", "KAVAUTO exiting");
     kav_free_clamav_cache();
     kav_free_signatures(g_signatures);
+    CoUninitialize();
     return result;
 }

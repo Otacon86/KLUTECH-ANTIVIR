@@ -1,0 +1,7 @@
+clamav/
+virendb/
+OBJ/
+BIN/
+*.obj
+*.err
+*.log

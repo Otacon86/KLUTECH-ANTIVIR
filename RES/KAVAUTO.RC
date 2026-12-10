@@ -17,11 +17,17 @@ BEGIN
     BEGIN
         BLOCK "040704E4"
         BEGIN
-            VALUE "CompanyName", "KLUTECH\0"
-            VALUE "FileDescription", "KLUTECH ANTIVIR - Echtzeit-Waechter fuer Windows\0"
+            VALUE "CompanyName", "Klutech\0"
+#ifdef W2K
+            VALUE "FileDescription", "Klutech Antivir 2027 - Echtzeit-Waechter fuer Windows 2000\0"
+            VALUE "OriginalFilename", "KAVW2KAUTO.EXE\0"
+#else
+            VALUE "FileDescription", "Klutech Antivir 2027 - Echtzeit-Waechter fuer Windows\0"
+            VALUE "OriginalFilename", "KAVAUTO.EXE\0"
+#endif
             VALUE "FileVersion", "0.2612.07\0"
-            VALUE "LegalCopyright", "Copyright (c) 2026-2027 KLUTECH (Otacon86) - MIT License\0"
-            VALUE "ProductName", "KLUTECH ANTIVIR 2027\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026-2027 Klutech (Otacon86) - MIT License\0"
+            VALUE "ProductName", "Klutech Antivir 2027\0"
             VALUE "ProductVersion", "0.2612.07\0"
         END
     END

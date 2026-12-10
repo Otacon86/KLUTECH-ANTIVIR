@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert simple, any-file ClamAV NDB patterns to the KAV DAT format."""
+"""Convert simple ClamAV NDB patterns to the KAV DAT format."""
 
 import argparse
 from datetime import date
@@ -9,6 +9,18 @@ import re
 import sys
 import tempfile
 from typing import Iterable, Optional, Tuple
+
+DOS_NAME_PREFIXES = (
+    "dos.",
+    "win.trojan.dos",
+    "com.",
+    "boot.",
+    "bat.",
+    "sys.",
+    "eicar",
+    "win.virus.dos",
+    "legacy.",
+)
 
 
 def _validate_date(source: Path, number: int, value: str) -> None:
@@ -20,12 +32,33 @@ def _validate_date(source: Path, number: int, value: str) -> None:
         raise ValueError(f"{source}:{number}: invalid DATE comment") from exc
 
 
+def _is_msdos_signature(name: str, target: int) -> bool:
+    lowered = name.lower()
+    if any(lowered.startswith(prefix) for prefix in DOS_NAME_PREFIXES):
+        return target in (0, 1)
+    if ".dos." in lowered or "-dos-" in lowered or "_dos_" in lowered:
+        return target in (0, 1)
+    return False
+
+
+def _sanitize_sig_name(name: str, truncate: bool) -> Optional[str]:
+    cleaned = name.replace("=", "_").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) >= 32:
+        if not truncate:
+            return None
+        cleaned = cleaned[:31]
+    return cleaned
+
+
 def convert_ndb_files(
     sources: Iterable[Path],
     destination: Path,
     max_signatures: Optional[int] = 256,
     database_date: Optional[str] = None,
     max_output_bytes: Optional[int] = None,
+    dos_only: bool = False,
 ) -> Tuple[int, int]:
     source_files = tuple(Path(source) for source in sources)
     if not source_files:
@@ -110,12 +143,20 @@ def convert_ndb_files(
                                 f"{source}:{number}: invalid TargetType"
                             )
                         target = int(target_text, 10)
+                        if dos_only:
+                            if not _is_msdos_signature(name, target):
+                                skipped += 1
+                                continue
+                            safe_name = _sanitize_sig_name(name, truncate=True)
+                        else:
+                            if target != 0 or "=" in name:
+                                skipped += 1
+                                continue
+                            safe_name = _sanitize_sig_name(name, truncate=False)
+
                         if (
-                            target != 0
+                            safe_name is None
                             or offset != "*"
-                            or not name
-                            or len(name) >= 32
-                            or "=" in name
                             or len(pattern) == 0
                             or len(pattern) > 128
                             or len(pattern) % 2 != 0
@@ -128,7 +169,7 @@ def convert_ndb_files(
                             skipped += 1
                             continue
 
-                        signature_line = f"{name}={pattern.upper()}\n"
+                        signature_line = f"{safe_name}={pattern.upper()}\n"
                         if (
                             max_output_bytes is not None
                             and output_size + len(signature_line)
@@ -159,11 +200,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_ndb", type=Path)
     parser.add_argument("output_dat", type=Path)
+    parser.add_argument("--dos-only", action="store_true")
     args = parser.parse_args()
     if not args.input_ndb.is_file():
         parser.error(f"input file does not exist: {args.input_ndb}")
 
-    converted, skipped = convert_ndb(args.input_ndb, args.output_dat)
+    converted, skipped = convert_ndb_files(
+        (args.input_ndb,), args.output_dat, dos_only=args.dos_only
+    )
     print(f"Converted {converted} signatures; skipped {skipped} unsupported rows.")
     return 0
 

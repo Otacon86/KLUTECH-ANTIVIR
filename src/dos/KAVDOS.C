@@ -1,12 +1,126 @@
 #include "kavdos.h"
+#include "kavdos_ui.h"
 #include <conio.h>
 #include <dos.h>
 #include <errno.h>
+#include <io.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+
+static int run_interactive_menu(void);
+static void scan_path_interactive(const char *path);
+
+/* Globaler Scan-Status */
+static KavDosScanState scan_state;
+static char default_database_path[KAV_DOS_PATH_SIZE];
+static unsigned long signature_count;
+static char signature_date[11];
+static char file_date[11];
+
+static int run_interactive_menu(void)
+{
+    int choice;
+    char path_buf[KAV_DOS_PATH_SIZE];
+
+    for (;;) {
+        choice = show_main_menu();
+        switch (choice) {
+            case '1':
+                scan_path_interactive("A:\\");
+                break;
+            case '2':
+                scan_path_interactive("B:\\");
+                break;
+            case '3':
+                scan_path_interactive("C:\\");
+                break;
+            case '4':
+                if (kav_ui_prompt_path(path_buf, sizeof(path_buf))) {
+                    scan_path_interactive(path_buf);
+                }
+                break;
+            case '0':
+            case 27:
+                kav_ui_restore_screen();
+                return 0;
+            default:
+                break;
+        }
+    }
+}
+void scan_drive(const char *drive)
+{
+    /* Veraltet, durch scan_path_interactive ersetzt */
+    (void)drive;
+}
+
+void scan_manual_path(const char *path)
+{
+    /* Veraltet, durch scan_path_interactive ersetzt */
+    (void)path;
+}
+
+static int load_database_file(const char *path);
+static int load_default_database(void);
+static void play_scan_complete_sound(void);
+static void print_scan_report(const KavDosScanState *state);
+static int scan_directory(const char *root_path, KavDosScanState *state);
+
+static void scan_path_interactive(const char *path)
+{
+    int load_result;
+    char root_path[KAV_DOS_PATH_SIZE];
+
+    if (_fullpath(root_path, path, sizeof(root_path)) == NULL) {
+        kav_ui_show_result("FEHLER", "Ungueltiger Pfad.", "Taste druecken...");
+        return;
+    }
+
+    signature_count = 0;
+    signature_date[0] = '\0';
+    file_date[0] = '\0';
+
+    kav_ui_update_progress(0, 0, 0, 0, "Lade Datenbank...", root_path);
+    load_result = load_default_database();
+
+    if (load_result != 0) {
+        kav_ui_show_result("FEHLER", "Datenbank konnte nicht geladen werden.",
+                           "Taste druecken...");
+        return;
+    }
+
+    if (signature_count == 0) {
+        kav_ui_show_result("FEHLER", "Keine Signaturen gefunden.",
+                           "Taste druecken...");
+        return;
+    }
+
+    memset(&scan_state, 0, sizeof(scan_state));
+    kav_ui_update_progress(0, 0, 0, 0, "Suche...", root_path);
+
+    scan_directory(root_path, &scan_state);
+
+    play_scan_complete_sound();
+
+    if (scan_state.cancelled) {
+        kav_ui_show_result("ABGEBROCHEN", "Scan durch Benutzer unterbrochen.",
+                           "Taste druecken...");
+    } else {
+        char line1[80];
+        char line2[80];
+        sprintf(line1, "Geprueft: %lu, Funde: %lu",
+                scan_state.files_checked, scan_state.findings);
+        sprintf(line2, "Uebersprungen: %lu. Scan %s.",
+                scan_state.files_skipped,
+                scan_state.failed ? "mit Fehlern beendet" : "beendet");
+        kav_ui_show_result("SCAN ABGESCHLOSSEN", line1, line2);
+    }
+}
+
 
 #define KAV_DOS_SCAN_CANCELLED (-2)
 #define KAV_DOS_DIR_UNOPENED 0
@@ -22,11 +136,6 @@ typedef struct KavDosDirectoryFrame {
 static KavDosDirectoryFrame directory_stack[KAV_DOS_MAX_DEPTH + 1];
 static unsigned char database_buffer[KAV_DOS_DATABASE_BUFFER_SIZE];
 static unsigned char scan_buffer[KAV_DOS_SCAN_BUFFER_SIZE];
-static unsigned long signature_count;
-static char signature_date[11];
-static char file_date[11];
-static char default_database_path[KAV_DOS_PATH_SIZE];
-static KavDosScanState scan_state;
 
 typedef struct KavDosLineReader {
     FILE *file;
@@ -199,17 +308,15 @@ static int read_database_line(KavDosLineReader *reader, char *line,
     return 1;
 }
 
-static int file_has_signature(const char *file_name,
+static int file_has_signature(FILE *file, const char *file_name,
                               const KavSignature *signature)
 {
-    FILE *file;
     unsigned int prefix[KAV_SIGNATURE_SIZE];
     unsigned int matched;
     size_t count;
 
-    file = fopen(file_name, "rb");
-    if (file == NULL) {
-        printf("Fehler beim Oeffnen: %s (errno %d)\n", file_name, errno);
+    if (fseek(file, 0, SEEK_SET) != 0) {
+        printf("Lesefehler: %s\n", file_name);
         return -1;
     }
 
@@ -217,26 +324,22 @@ static int file_has_signature(const char *file_name,
     matched = 0;
     for (;;) {
         if (cancel_requested()) {
-            fclose(file);
             return KAV_DOS_SCAN_CANCELLED;
         }
         count = fread(scan_buffer, 1, sizeof(scan_buffer), file);
         if (kav_match_chunk(signature, prefix, &matched, scan_buffer,
                             (unsigned int)count)) {
-            fclose(file);
             return 1;
         }
         if (count < sizeof(scan_buffer)) {
             if (ferror(file)) {
                 printf("Lesefehler: %s\n", file_name);
-                fclose(file);
                 return -1;
             }
             break;
         }
     }
 
-    fclose(file);
     return 0;
 }
 
@@ -426,9 +529,10 @@ static int load_default_database(void)
         }
     }
     if (relative_path == NULL) {
-        printf("VIRENDB\\KAVDOS.DAT nicht gefunden; zuletzt gepruefter Pfad "
-               "%s (DOS-Fehler %d).\n",
-               candidates[index - 1], find_result);
+        printf("VIRENDB\\KAVDOS.DAT nicht gefunden in einem der Pfade: "
+               "VIRENDB\\KAVDOS.DAT, ..\\VIRENDB\\KAVDOS.DAT, "
+               "..\\..\\VIRENDB\\KAVDOS.DAT (DOS-Fehler %d).\n",
+               find_result);
         return -1;
     }
     if (_fullpath(default_database_path, relative_path,
@@ -446,6 +550,7 @@ static int scan_database_file_for_file(const char *file_name,
                                        unsigned long *file_findings)
 {
     FILE *database;
+    FILE *target;
     KavDosLineReader reader;
     char line[KAV_DOS_LINE_SIZE];
     char date[11];
@@ -461,6 +566,12 @@ static int scan_database_file_for_file(const char *file_name,
                database_name, errno);
         return -1;
     }
+    target = fopen(file_name, "rb");
+    if (target == NULL) {
+        printf("Fehler beim Oeffnen: %s (errno %d)\n", file_name, errno);
+        fclose(database);
+        return -1;
+    }
     init_database_reader(&reader, database);
     line_number = 0;
     while ((line_result = read_database_line(&reader, line,
@@ -470,6 +581,7 @@ static int scan_database_file_for_file(const char *file_name,
             if (parse_date_comment(line, date) < 0) {
                 printf("%s:%lu: ungueltiges Datenbank-Datum\n",
                        database_name, line_number);
+                fclose(target);
                 fclose(database);
                 return -1;
             }
@@ -479,18 +591,21 @@ static int scan_database_file_for_file(const char *file_name,
         if (parsed < 0) {
             printf("%s:%lu: ungueltige Signaturzeile\n",
                    database_name, line_number);
+            fclose(target);
             fclose(database);
             return -1;
         }
         if (parsed == 0) {
             continue;
         }
-        found = file_has_signature(file_name, &signature);
+        found = file_has_signature(target, file_name, &signature);
         if (found == KAV_DOS_SCAN_CANCELLED) {
+            fclose(target);
             fclose(database);
             return KAV_DOS_SCAN_CANCELLED;
         }
         if (found < 0) {
+            fclose(target);
             fclose(database);
             return -1;
         }
@@ -501,6 +616,7 @@ static int scan_database_file_for_file(const char *file_name,
         }
     }
     if (line_result == KAV_DOS_SCAN_CANCELLED) {
+        fclose(target);
         fclose(database);
         return KAV_DOS_SCAN_CANCELLED;
     }
@@ -510,8 +626,13 @@ static int scan_database_file_for_file(const char *file_name,
         } else {
             printf("%s: Signaturzeile ist zu lang.\n", database_name);
         }
+        fclose(target);
         fclose(database);
         return -1;
+    }
+    if (fclose(target) != 0) {
+        printf("%s: Fehler beim Schliessen der Zieldatei (errno %d).\n",
+               file_name, errno);
     }
     if (fclose(database) != 0) {
         printf("%s: Fehler beim Schliessen der Signaturdatei.\n",
@@ -711,8 +832,11 @@ int main(int argc, char **argv)
     int load_result;
     KavDosScanState *state;
 
-    printf("KLUTECH ANTIVIR KAV " KAV_VERSION "\n");
+    printf("KLUTECH ANTIVIR " KAV_VERSION "\n");
     printf("ESC bricht den Scan ab.\n");
+    if (argc == 1) {
+        return run_interactive_menu();
+    }
     if (argc < 2 || argc > 3) {
         printf("Aufruf: KAVDOS <Verzeichnis> [Signaturdatei.dat]\n");
         return 1;

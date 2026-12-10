@@ -1,93 +1,80 @@
-KLUTECH ANTIVIR - KAV 0.2612
-============================
+# KLUTECH ANTIVIR
 
-On-Demand-Scanner fuer MS-DOS 6.00 und Windows 95/98.
-Dieses Programm ist ein Lernprojekt, kein vollstaendiger
-oder aktueller Virenschutz. Die Beispieldatenbank ist
-harmlos und erkennt keine Schadsoftware.
+**Version:** 2027 v0.2612
+**Autor:** Otacon86
 
-MS-DOS
-------
-Starten Sie KAVDOS.EXE mit einem Verzeichnispfad:
+KLUTECH ANTIVIR ist ein kleines On-Demand-Scanprojekt mit getrennten
+Programmen für MS-DOS, Windows 95/98 und einem optionalen
+Windows-2000/XP-Zweig. Es ist ein historisches Lern-
+und Demonstrationsprojekt, kein vollständiger oder aktueller Virenschutz.
+Die enthaltene Beispielsignatur ist harmlos und erkennt keine Schadsoftware.
+Verwende das Programm nicht als Ersatz für aktuelle Sicherheitssoftware.
 
-  KAVDOS C:\DATEIEN
+## Funktionen und Grenzen
 
-Der Scanner durchsucht auch Unterverzeichnisse. ESC
-bricht den Scan ab. Am Ende erscheint eine Zusammenfassung
-mit geprueften/uebersprungenen Dateien und bis zu acht
-Funddetails; ein kurzer PC-Speaker-Ton meldet das Scan-Ende.
-Verwenden Sie DOS-konforme 8.3-Namen.
+- **MS-DOS (`KAVDOS`):** Scanner für MS-DOS ab Version 6.00 auf Systemen mit
+  `i386+`-Prozessor und mindestens 4 MB RAM. Beim Programmstart wird die
+  Signaturdatenbank (`TESTDOS.DAT` bzw. `KAVDOS.DAT`) schreibgeschützt (`"rb"`)
+  in den XMS-Speicher geladen (ohne XMS wird im Fenster ein Hinweis auf
+  `HIMEM.SYS` angezeigt). KAVDOS bietet ein CP437-Textfenster (`0xB800`) mit
+  Menüauswahl (`0`–`4`), Prozentbalken und Zählern sowie den direkten
+  Kommandozeilen-Scan mit **ESC**-Abbruch und 8.3-Dateinamen.
+- **Windows 95/98 (`KAVWIN`):** Win32-GUI für Systeme ab `i486` und
+  mindestens 16 MB RAM mit Auswahl eines Laufwerks oder Verzeichnisses,
+  Fortschrittsanzeige, Zähler für geprüfte Dateien und Funde sowie
+  Abbruchmöglichkeit. Nach jedem Scan zeigt ein Ergebnisdialog geprüfte und
+  übersprungene Dateien sowie Fundpfade und Signaturnamen; Details sind auf
+  zwölf Funde begrenzt. Ein kurzer Systemklang wird am Scan-Ende angefordert.
+  Ohne explizite Datenbank bevorzugt KAVWIN `VIRENDB\KAVEXT.HDB` und
+  `VIRENDB\KAVEXT.NDB`, danach `VIRENDB\KAVWMINI.DAT` oder
+  `VIRENDB\KAVDOS.DAT`. Die Retro-Icons werden als klassische, unkomprimierte
+  ICO-Ressourcen eingebunden.
+- **Windows 2000/XP-Zweig:** Separater Build-Zweig für Windows 2000 und
+  Windows XP, der die gemeinsame Datenbankstruktur nutzt und auf einem
+  entsprechend ausgestatteten x86-System mit ausreichend Arbeitsspeicher
+  läuft.
+- **KAVAUTO:** optionaler Tray-Wächter ohne sichtbares Hauptfenster. Er wartet
+  ereignisbasiert auf Dateiänderungen in den konfigurierten Ordnern und scannt
+  nur ausgewählte ausführbare Dateitypen bis 4 MB.
+- KAVDOS und der DAT-Fallback von KAVWIN/KAVAUTO laden einfache
+  `.dat`-Signaturen aus `VIRENDB\`. Das gemeinsame Format `NAME=HEXBYTES`
+  wird verwendet. KAVDOS begrenzt die Datenbank auf 4.096 Signaturen und
+  262.144 Bytes; die Windows-Mini-Datenbank darf bis zu 1.228.800 Bytes groß
+  sein.
+- KAVWIN kann einzelne ClamAV-`.hdb`- und `.ndb`-Dateien oder einen Ordner mit
+  solchen Dateien als Programmargument verwenden. Es werden nur Teilmengen
+  der ClamAV-Formate unterstützt.
 
-Ohne Datenbankargument wird VIRENDB\KAVDOS.DAT aus dem
-Arbeitsverzeichnis oder relativ zu BIN\DOS\ gesucht. Optional:
+## Disketten- und ZIP-Version
 
-  KAVDOS C:\DATEIEN C:\SIGNATUR\BASIC.DAT
+Die **Diskettenversion (1,44 MB)** kann KAVWIN, KAVAUTO, KAVDOS,
+`README.TXT`, `LICENSE` und die kompakten Datenbanken in `VIRENDB\` enthalten.
+KAVWIN verwendet `KAVWMINI.DAT`, KAVDOS benötigt `KAVDOS.DAT` bzw.
+`TESTDOS.DAT`. Die Programme liegen in den Plattformordnern unter `BIN\`.
+Quellcode, Build-Werkzeuge und große ClamAV-Datenbanken gehören nicht auf die
+Diskette. Einen eventuell vorhandenen älteren Ordner `virendb\HDB\` nicht in
+die Floppy-Ausgabe übernehmen.
 
-WINDOWS 95/98
--------------
-Starten Sie BIN\WIN9X\KAVWIN.EXE. Waehlen Sie ein Laufwerk oder
-Verzeichnis und klicken Sie auf Scan starten. Mit
-Abbrechen koennen Sie den Scan stoppen. Der Ergebnisdialog
-zeigt gepruefte/uebersprungene Dateien und bis zu zwoelf
-Fundpfade mit Signaturnamen.
+Die **ZIP-Version** enthält das vollständige Projekt mit KAVDOS-, KAVWIN- und
+KAVAUTO-Quellcode, Builddateien, Icons, Dokumentation und Werkzeugen zur
+Datenbankpflege. Die generierten Datenbanken unter `VIRENDB\` werden lokal
+aus ClamAV-Dateien erstellt und nicht ins Repository eingecheckt.
 
-Ohne Datenbankargument verwendet KAVWIN.EXE zuerst
-VIRENDB\KAVEXT.HDB und VIRENDB\KAVEXT.NDB, falls
-vorhanden. Sonst wird VIRENDB\KAVWMINI.DAT oder
-VIRENDB\KAVDOS.DAT verwendet. Gesucht wird im
-Arbeitsverzeichnis, neben der EXE und im uebergeordneten
-Verzeichnis. Die erweiterte Datenbank liegt direkt unter
-VIRENDB:
+Beide Varianten verwenden dieselbe kompakte KAV-DAT-Syntax. Die ZIP-Version
+enthält nicht automatisch eine vollständige oder aktuelle ClamAV-Datenbank.
 
-  BIN\WIN9X\KAVWIN.EXE VIRENDB
+## Systemanforderungen und Build
 
-WINDOWS 2000/XP (W2K)
----------------------
-Der getrennte Build verwendet SRC\W2K\ und erzeugt:
+- **MS-DOS (`KAVDOS`):** MS-DOS ab 6.00, `i386+`-Prozessor, mindestens 4 MB RAM
+  sowie XMS-Speicherverwaltung (z. B. `HIMEM.SYS`).
+- **Windows 95/98 (`KAVWIN` / `KAVAUTO`):** Windows 95 oder Windows 98,
+  mindestens `i486`-Prozessor und mindestens 16 MB RAM.
+- **Windows 2000/XP (W2K-Zweig):** Windows 2000 oder Windows XP auf einem
+  kompatiblen x86-System mit ausreichend Arbeitsspeicher.
+- **Build:** Open Watcom V2 (`D:\WATCOM`) mit `wcl`, `wcl386`, `wmake` und
+  `wrc`, sowie Python 3.8 oder neuer.
 
-  BIN\W2K\KAVY2K.EXE
-  BIN\W2K\KAVY2KAUTO.EXE
+Im Projektverzeichnis `build.bat` oder `wmake` ausführen:
 
-Die W2K-Programme laden dieselbe vollstaendige Datenbank aus
-VIRENDB\ wie WIN9X. Mit "build_w2k.bat" oder "wmake w2k"
-bauen. Die Datenbankdateien liegen ausschliesslich in VIRENDB\.
-
-QUELLEN UND BUILD
------------------
-Quellen: SRC\DOS\, SRC\WIN9X\, SRC\W2K\ und SRC\COMMON\.
-Binaries: BIN\DOS\, BIN\WIN9X\ und BIN\W2K\.
-Build-Zwischendateien liegen in OBJ\.
-Der Gesamt-Build erfolgt mit "build.bat" oder "wmake all".
-
-SIGNATURDATENBANK
------------------
-DAT-Dateien enthalten Eintraege im Format:
-
-  NAME=HEXBYTES
-
-KAVDOS verwendet hoechstens 4.096 Signaturen und
-262.144 Bytes. Die Windows-Mini-Datenbank kann bis zu
-1.228.800 Bytes enthalten. KAVDOS und KAVWIN lesen einfache DAT-Dateien;
-das Format ist nicht mit allen ClamAV-Signaturen kompatibel.
-
-Die Beispielsignatur ist nur ein Testwert. ClamAV-HDB-
-Dateien werden von KAVWIN zusaetzlich unterstuetzt,
-NDB-Dateien und die KAV-DAT-Konvertierung jedoch nur
-teilweise. Sie bieten keine vollstaendige ClamAV-
-Abdeckung. Signaturdaten sind nicht Teil der MIT-Lizenz.
-
-DISKETTE (1,44 MB)
-------------------
-KAVWIN.EXE, KAVAUTO.EXE, KAVDOS.EXE, LICENSE, diese
-README.TXT sowie VIRENDB\KAVWMINI.DAT und
-VIRENDB\KAVDOS.DAT sind fuer die Diskette vorgesehen.
-KAVDOS.DAT enthaelt hoechstens 4.096 Signaturen und
-262.144 Bytes;
-KAVWMINI.DAT bleibt unter 1.228.800 Bytes. Keine
-KAVEXT- oder HDB-Daten mitkopieren.
-
-LIZENZ
-------
-MIT-Lizenz. Copyright (c) 2026 Otacon86.
-Den vollstaendigen Lizenztext finden Sie in LICENSE
-im Projektordner oder auf der Diskette.
+```bat
+wmake

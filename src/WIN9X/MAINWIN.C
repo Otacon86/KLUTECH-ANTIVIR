@@ -1,9 +1,11 @@
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
 #include <objbase.h>
 #include "kav.h"
+#include "crash.h"
 #include "kavres.h"
 
 #define KAV_WINDOW_CLASS "KAVMainWindow"
@@ -104,15 +106,20 @@ static int scan_progress(const char *status, const char *file_name,
 {
     unsigned int percent;
     int status_changed;
+    const char *safe_status;
+    const char *safe_file_name;
 
     (void)context;
-    status_changed = !g_status_known || strcmp(g_last_status, status) != 0;
+    safe_status = status == NULL ? "" : status;
+    safe_file_name = file_name == NULL ? "" : file_name;
+    status_changed = !g_status_known || strcmp(g_last_status, safe_status) != 0;
     if (status_changed) {
-        lstrcpynA(g_last_status, status, sizeof(g_last_status));
+        lstrcpynA(g_last_status, safe_status, sizeof(g_last_status));
+        g_last_status[sizeof(g_last_status) - 1] = '\0';
         g_status_known = 1;
     }
     ++g_callback_count;
-    if (pump_messages() || !IsWindow(g_window)) {
+    if (pump_messages() || g_window == NULL || !IsWindow(g_window)) {
         return 1;
     }
     if (!status_changed && g_callback_count != 1U &&
@@ -121,28 +128,36 @@ static int scan_progress(const char *status, const char *file_name,
     }
 
     percent = progress_percent(current, total);
-    SetWindowTextA(g_status, status);
-    SetWindowTextA(g_current_file, file_name);
-    SendMessageA(g_progress, PBM_SETPOS, (WPARAM)percent, 0);
+    if (g_status != NULL && IsWindow(g_status)) {
+        SetWindowTextA(g_status, safe_status);
+    }
+    if (g_current_file != NULL && IsWindow(g_current_file)) {
+        SetWindowTextA(g_current_file, safe_file_name);
+    }
+    if (g_progress != NULL && IsWindow(g_progress)) {
+        SendMessageA(g_progress, PBM_SETPOS, (WPARAM)percent, 0);
+    }
     wsprintfA(g_percent_text, "%u %%", percent);
-    SetWindowTextA(g_percent, g_percent_text);
+    if (g_percent != NULL && IsWindow(g_percent)) {
+        SetWindowTextA(g_percent, g_percent_text);
+    }
     wsprintfA(g_count_text, "Geprueft: %lu | Funde: %lu",
               add_count(g_files_checked, files_checked),
               add_count(g_findings, matches));
-    SetWindowTextA(g_counts, g_count_text);
-    UpdateWindow(g_status);
-    UpdateWindow(g_current_file);
-    UpdateWindow(g_progress);
-    UpdateWindow(g_percent);
-    UpdateWindow(g_counts);
+    if (g_counts != NULL && IsWindow(g_counts)) {
+        SetWindowTextA(g_counts, g_count_text);
+    }
     return g_cancel_requested;
 }
 
 static void update_counts(void)
 {
+    crash_set_step("update_counts");
     wsprintfA(g_count_text, "Geprueft: %lu | Funde: %lu",
               g_files_checked, g_findings);
-    SetWindowTextA(g_counts, g_count_text);
+    if (g_counts != NULL && IsWindow(g_counts)) {
+        SetWindowTextA(g_counts, g_count_text);
+    }
 }
 
 static int append_text(char *destination, unsigned int capacity,
@@ -152,9 +167,13 @@ static int append_text(char *destination, unsigned int capacity,
     size_t length;
     size_t available;
 
+    if (destination == NULL || text == NULL || capacity == 0) {
+        return 0;
+    }
+    destination[capacity - 1] = '\0';
     used = strlen(destination);
     length = strlen(text);
-    if (used >= capacity) {
+    if (used >= capacity - 1) {
         return 0;
     }
     available = capacity - used;
@@ -172,9 +191,14 @@ static int append_text(char *destination, unsigned int capacity,
 static void record_finding(const char *file_name, const char *signature_name,
                            void *context)
 {
-    char line[MAX_PATH + KAV_MATCH_NAME_SIZE + 20];
+    char line[MAX_PATH + KAV_MATCH_NAME_SIZE + 32];
+    const char *safe_file_name;
+    const char *safe_signature_name;
 
     (void)context;
+    safe_file_name = file_name == NULL ? "(unbekannter Pfad)" : file_name;
+    safe_signature_name = (signature_name == NULL || signature_name[0] == '\0')
+                              ? "unbekannt" : signature_name;
     if (g_reported_files != 0xffffffffUL) {
         ++g_reported_files;
     }
@@ -182,8 +206,9 @@ static void record_finding(const char *file_name, const char *signature_name,
         g_report_details_truncated = 1;
         return;
     }
-    wsprintfA(line, "  %s [%s]\r\n", file_name,
-              signature_name[0] == '\0' ? "unbekannt" : signature_name);
+    _snprintf(line, sizeof(line), "  %s [%s]\r\n", safe_file_name,
+              safe_signature_name);
+    line[sizeof(line) - 1] = '\0';
     if (!append_text(g_report_details, sizeof(g_report_details), line)) {
         g_report_details_truncated = 1;
         return;
@@ -199,7 +224,10 @@ static void show_scan_report(int result, unsigned long files_checked,
     char line[256];
     const char *result_text;
     UINT icon;
+    HWND owner;
 
+    crash_set_step("show_scan_report");
+    g_report_details[sizeof(g_report_details) - 1] = '\0';
     if (result == KAV_SCAN_CANCELLED) {
         result_text = "abgebrochen";
     } else if (result == KAV_SCAN_OK) {
@@ -210,13 +238,14 @@ static void show_scan_report(int result, unsigned long files_checked,
     icon = matches != 0 ? MB_ICONWARNING :
            (result == KAV_SCAN_ERROR ? MB_ICONERROR : MB_ICONINFORMATION);
     report[0] = '\0';
-    wsprintfA(line, "Scan %s.\r\nGepruefte Dateien: %lu\r\n"
+    _snprintf(line, sizeof(line), "Scan %s.\r\nGepruefte Dateien: %lu\r\n"
                     "Uebersprungene Dateien: %lu\r\n"
                     "Funde: %lu in %lu Datei(en)\r\n",
               result_text, files_checked, files_skipped, matches,
               g_reported_files);
+    line[sizeof(line) - 1] = '\0';
     append_text(report, sizeof(report), line);
-    if (g_report_detail_count != 0) {
+    if (g_report_detail_count != 0 && g_report_details[0] != '\0') {
         append_text(report, sizeof(report), "\r\nFunddetails:\r\n");
         append_text(report, sizeof(report), g_report_details);
     }
@@ -225,7 +254,9 @@ static void show_scan_report(int result, unsigned long files_checked,
                     "  ... weitere Funde nicht aufgelistet.\r\n");
     }
     MessageBeep(MB_OK);
-    MessageBoxA(g_window, report, KAV_APP_NAME, MB_OK | icon);
+    owner = (g_window != NULL && IsWindow(g_window) && !g_shutting_down)
+                ? g_window : NULL;
+    MessageBoxA(owner, report, KAV_APP_NAME, MB_OK | icon);
 }
 
 static int select_directory(HWND owner, char path[MAX_PATH])
@@ -233,6 +264,9 @@ static int select_directory(HWND owner, char path[MAX_PATH])
     BROWSEINFOA browse;
     LPITEMIDLIST item_list;
 
+    if (path == NULL) {
+        return 0;
+    }
     memset(&browse, 0, sizeof(browse));
     path[0] = '\0';
     browse.hwndOwner = owner;
@@ -248,26 +282,32 @@ static int select_directory(HWND owner, char path[MAX_PATH])
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
         return 0;
     }
+    path[MAX_PATH - 1] = '\0';
     CoTaskMemFree(item_list);
     return 1;
 }
 
 static void start_scan(void)
 {
-    static char root_path[MAX_PATH];
+    char root_path[MAX_PATH];
     unsigned long files_checked;
     unsigned long matches;
     unsigned long files_skipped;
     int result;
 
+    crash_set_step("select_directory");
     if (!select_directory(g_window, root_path)) {
         return;
     }
+
+    crash_set_step("scan_start");
+    crash_log("KAVWIN", "Scan started: %s", root_path);
 
     g_cancel_requested = 0;
     g_scan_active = 1;
     g_callback_count = 0;
     g_status_known = 0;
+    g_last_status[0] = '\0';
     files_checked = 0;
     matches = 0;
     files_skipped = 0;
@@ -275,13 +315,30 @@ static void start_scan(void)
     g_report_detail_count = 0;
     g_report_details_truncated = 0;
     g_report_details[0] = '\0';
-    SetWindowTextA(g_status, "Scan wird vorbereitet...");
-    SetWindowTextA(g_current_file, root_path);
-    SetWindowTextA(g_scan_button, "Abbrechen");
-    SendMessageA(g_progress, PBM_SETPOS, 0, 0);
-    SetWindowTextA(g_percent, "0 %");
-    UpdateWindow(g_window);
 
+    if (g_status != NULL && IsWindow(g_status)) {
+        SetWindowTextA(g_status, "Scan wird vorbereitet...");
+    }
+    if (g_current_file != NULL && IsWindow(g_current_file)) {
+        char display_path[MAX_PATH];
+        lstrcpynA(display_path, root_path, sizeof(display_path));
+        display_path[sizeof(display_path) - 1] = '\0';
+        SetWindowTextA(g_current_file, display_path);
+    }
+    if (g_scan_button != NULL && IsWindow(g_scan_button)) {
+        SetWindowTextA(g_scan_button, "Abbrechen");
+    }
+    if (g_progress != NULL && IsWindow(g_progress)) {
+        SendMessageA(g_progress, PBM_SETPOS, 0, 0);
+    }
+    if (g_percent != NULL && IsWindow(g_percent)) {
+        SetWindowTextA(g_percent, "0 %");
+    }
+    if (g_window != NULL && IsWindow(g_window)) {
+        UpdateWindow(g_window);
+    }
+
+    crash_set_step("scanning");
     if (g_signature_mode) {
         result = kav_scan_signature_directory_ex(
             root_path, g_signatures, g_signature_count, &files_checked,
@@ -292,40 +349,67 @@ static void start_scan(void)
             root_path, g_database_name, &files_checked, &matches,
             &files_skipped, scan_progress, NULL, record_finding, NULL);
     }
+
+    crash_set_step("scan_end");
     g_scan_active = 0;
     g_files_checked = add_count(g_files_checked, files_checked);
-    g_findings = add_count(g_findings, (unsigned long)matches);
-    if (!IsWindow(g_window)) {
+    g_findings = add_count(g_findings, matches);
+
+    if (g_window == NULL || !IsWindow(g_window) || g_shutting_down) {
+        crash_log("KAVWIN", "Scan ended while window closing (res=%d)", result);
         return;
     }
 
-    SetWindowTextA(g_scan_button, "Scan starten");
-    if (result == KAV_SCAN_OK) {
-        wsprintfA(g_status_text, "Fertig - %lu Funde", matches);
-        SetWindowTextA(g_status, g_status_text);
-        SendMessageA(g_progress, PBM_SETPOS, 100, 0);
-        SetWindowTextA(g_percent, "100 %");
-    } else if (result == KAV_SCAN_CANCELLED) {
-        SetWindowTextA(g_status, "Abgebrochen");
-    } else {
-        SetWindowTextA(g_status, "Scan mit Fehlern beendet");
+    if (g_scan_button != NULL && IsWindow(g_scan_button)) {
+        SetWindowTextA(g_scan_button, "Scan starten");
     }
+    if (result == KAV_SCAN_OK) {
+        _snprintf(g_status_text, sizeof(g_status_text),
+                  "Fertig - %lu Funde", matches);
+        g_status_text[sizeof(g_status_text) - 1] = '\0';
+        crash_log("KAVWIN", "Status: %s", g_status_text);
+        crash_set_step(g_status_text);
+        if (g_status != NULL && IsWindow(g_status)) {
+            SetWindowTextA(g_status, g_status_text);
+        }
+        if (g_progress != NULL && IsWindow(g_progress)) {
+            SendMessageA(g_progress, PBM_SETPOS, 100, 0);
+        }
+        if (g_percent != NULL && IsWindow(g_percent)) {
+            SetWindowTextA(g_percent, "100 %");
+        }
+    } else if (result == KAV_SCAN_CANCELLED) {
+        crash_set_step("scan_cancelled");
+        if (g_status != NULL && IsWindow(g_status)) {
+            SetWindowTextA(g_status, "Abgebrochen");
+        }
+    } else {
+        crash_set_step("scan_error");
+        if (g_status != NULL && IsWindow(g_status)) {
+            SetWindowTextA(g_status, "Scan mit Fehlern beendet");
+        }
+    }
+
     update_counts();
-    show_scan_report(result, files_checked, (unsigned long)matches,
-                     files_skipped);
+    crash_log("KAVWIN", "Counts updated: files_checked=%lu matches=%lu",
+              files_checked, matches);
+
+    if (g_window != NULL && IsWindow(g_window) && !g_shutting_down) {
+        show_scan_report(result, files_checked, matches, files_skipped);
+    }
+    crash_set_step("scan_complete");
+    crash_log("KAVWIN", "Scan complete: %lu finds, sigs=%p",
+              matches, (void *)g_signatures);
 }
 
 static HWND create_control(const char *class_name, const char *text,
                            DWORD style, int x, int y, int width, int height,
                            HMENU identifier)
 {
-    HWND control;
-
-    control = CreateWindowExA(0, class_name, text,
-                              WS_CHILD | WS_VISIBLE | style,
-                              x, y, width, height, g_window, identifier,
-                              g_instance, NULL);
-    return control;
+    return CreateWindowExA(0, class_name, text,
+                           WS_CHILD | WS_VISIBLE | style,
+                           x, y, width, height, g_window, identifier,
+                           g_instance, NULL);
 }
 
 static int create_controls(void)
@@ -333,7 +417,7 @@ static int create_controls(void)
     HFONT font;
 
     g_status = create_control("STATIC",
-                              "KLUTECH ANTIVIR KAV " KAV_VERSION,
+                              "Klutech Antivir 2027 " KAV_VERSION,
                               SS_LEFT, 8, 8, 324, 18, NULL);
     g_current_file = create_control("STATIC", g_database_status,
                                     SS_LEFT | SS_PATHELLIPSIS,
@@ -382,14 +466,17 @@ static LRESULT CALLBACK kav_window_proc(HWND window, UINT message,
         }
         break;
     case WM_CLOSE:
+        crash_set_step("WM_CLOSE");
         g_cancel_requested = 1;
         DestroyWindow(window);
         return 0;
     case WM_QUERYENDSESSION:
+        crash_set_step("WM_QUERYENDSESSION");
         g_shutting_down = 1;
         g_cancel_requested = 1;
-        return TRUE;
+        return (LRESULT)TRUE;
     case WM_ENDSESSION:
+        crash_set_step("WM_ENDSESSION");
         if (wparam != 0) {
             g_shutting_down = 1;
             g_cancel_requested = 1;
@@ -401,7 +488,9 @@ static LRESULT CALLBACK kav_window_proc(HWND window, UINT message,
         }
         return 0;
     case WM_DESTROY:
+        crash_set_step("WM_DESTROY");
         g_cancel_requested = 1;
+        g_window = NULL;
         PostQuitMessage(0);
         return 0;
     }
@@ -414,6 +503,9 @@ static int has_extension(const char *name, const char *extension)
     const char *left;
     const char *right;
 
+    if (name == NULL || extension == NULL) {
+        return 0;
+    }
     dot = strrchr(name, '.');
     if (dot == NULL) {
         return 0;
@@ -436,14 +528,14 @@ static int has_extension(const char *name, const char *extension)
             return 0;
         }
     }
-    return *left == '\0' && *right == '\0';
+    return (*left == '\0' && *right == '\0');
 }
 
-int kav_ui_run(HINSTANCE instance, int show_command,
-               const char *database_name)
+int __cdecl kav_ui_run(HINSTANCE instance, int show_command,
+                       const char *database_name)
 {
     static const char window_title[] =
-        "KLUTECH ANTIVIR KAV " KAV_VERSION;
+        "Klutech Antivir 2027 " KAV_VERSION;
     WNDCLASSA window_class;
     RECT window_rect;
     HWND window;
@@ -459,14 +551,24 @@ int kav_ui_run(HINSTANCE instance, int show_command,
     unsigned long extended_signature_count;
     const char *database_error;
 
+    crash_set_step("kav_ui_run_init");
     g_instance = instance;
     g_database_name[0] = '\0';
+    g_database_status[0] = '\0';
     g_signatures = NULL;
     g_signature_count = 0;
     g_signature_mode = 0;
+    g_scan_active = 0;
     g_cancel_requested = 0;
     g_shutting_down = 0;
+    g_files_checked = 0;
+    g_findings = 0;
+    g_reported_files = 0;
+    g_report_detail_count = 0;
+    g_report_details_truncated = 0;
+    g_report_details[0] = '\0';
     extended_database_mode = 0;
+
     if (database_name == NULL || database_name[0] == '\0') {
         loaded = kav_load_default_signatures(&g_signatures,
                                              &g_signature_count,
@@ -480,7 +582,7 @@ int kav_ui_run(HINSTANCE instance, int show_command,
                         MB_OK | MB_ICONERROR);
             return 1;
         }
-        strcpy(g_database_name, database_name);
+        lstrcpynA(g_database_name, database_name, sizeof(g_database_name));
         loaded = kav_load_signature_file(g_database_name, &g_signatures,
                                          &g_signature_count, database_date);
         g_signature_mode = 1;
@@ -502,13 +604,46 @@ int kav_ui_run(HINSTANCE instance, int show_command,
             return 1;
         }
         if ((database_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            strcpy(g_database_name, database_name);
+            lstrcpynA(g_database_name, database_name, sizeof(g_database_name));
             loaded = KAV_SCAN_OK;
             extended_database_mode = 1;
         } else if (has_extension(database_name, ".hdb") ||
                    has_extension(database_name, ".ndb")) {
-            strcpy(g_database_name, database_name);
-            loaded = KAV_SCAN_OK;
+            /* Load the .hdb/.ndb file as a signature database */
+            lstrcpynA(g_database_name, database_name, sizeof(g_database_name));
+            loaded = kav_load_signature_file(g_database_name, &g_signatures,
+                                             &g_signature_count, database_date);
+            if (loaded == KAV_SCAN_OK && g_signature_count > 0) {
+                /* Successfully loaded signatures from .hdb/.ndb file */
+                g_signature_mode = 1;
+                /* Display signature count */
+                wsprintfA(g_database_status, "Virendatenbank: %s (%lu Signaturen)",
+                          database_date[0] == '\0' ? "unbekannt" : database_date,
+                          g_signature_count);
+                g_database_status[sizeof(g_database_status) - 1] = '\0';
+                if (g_current_file != NULL && IsWindow(g_current_file)) {
+                    SetWindowTextA(g_current_file, g_database_status);
+                }
+            } else if (loaded == KAV_SCAN_OK && g_signature_count == 0) {
+                /* Database loaded but contains no signatures */
+                g_signature_mode = 0;
+                lstrcpynA(g_database_status, "Virendatenbank: keine Signaturen",
+                          sizeof(g_database_status));
+                g_database_status[sizeof(g_database_status) - 1] = '\0';
+                if (g_current_file != NULL && IsWindow(g_current_file)) {
+                    SetWindowTextA(g_current_file, g_database_status);
+                }
+                loaded = KAV_SCAN_ERROR;
+            } else {
+                /* Error loading database */
+                g_signature_mode = 0;
+                lstrcpynA(g_database_status, "Virendatenbank: Ladefehler",
+                          sizeof(g_database_status));
+                g_database_status[sizeof(g_database_status) - 1] = '\0';
+                if (g_current_file != NULL && IsWindow(g_current_file)) {
+                    SetWindowTextA(g_current_file, g_database_status);
+                }
+            }
         } else {
             MessageBoxA(NULL,
                         "Erwartet wird eine .dat-, .hdb- oder .ndb-Datei "
@@ -532,10 +667,13 @@ int kav_ui_run(HINSTANCE instance, int show_command,
                   database_date[0] == '\0' ? "unbekannt" : database_date,
                   g_signature_count);
     } else if (extended_database_mode) {
-        lstrcpyA(g_database_status, "Lade KAVEXT...");
+        lstrcpynA(g_database_status, "Lade KAVEXT...", sizeof(g_database_status));
     } else {
-        lstrcpyA(g_database_status, "Virendatenbank: externe Datenbank");
+        lstrcpynA(g_database_status, "Virendatenbank: externe Datenbank",
+                  sizeof(g_database_status));
     }
+
+    crash_set_step("create_main_window");
     InitCommonControls();
     memset(&window_class, 0, sizeof(window_class));
     window_class.lpfnWndProc = kav_window_proc;
@@ -544,6 +682,7 @@ int kav_ui_run(HINSTANCE instance, int show_command,
     if (window_class.hIcon == NULL) {
         MessageBoxA(NULL, "KAVWIN-Icon konnte nicht geladen werden.",
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
         return 1;
     }
@@ -553,6 +692,7 @@ int kav_ui_run(HINSTANCE instance, int show_command,
     if (RegisterClassA(&window_class) == 0) {
         MessageBoxA(NULL, "Fensterklasse konnte nicht registriert werden.",
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
         return 1;
     }
@@ -569,6 +709,7 @@ int kav_ui_run(HINSTANCE instance, int show_command,
     if (window == NULL) {
         MessageBoxA(NULL, "Hauptfenster konnte nicht erstellt werden.",
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
         return 1;
     }
@@ -577,6 +718,7 @@ int kav_ui_run(HINSTANCE instance, int show_command,
         MessageBoxA(window, "Fenster-Steuerelemente konnten nicht erstellt werden.",
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
         DestroyWindow(window);
+        kav_free_clamav_cache();
         kav_free_signatures(g_signatures);
         return 1;
     }
@@ -585,22 +727,31 @@ int kav_ui_run(HINSTANCE instance, int show_command,
     UpdateWindow(window);
 
     if (extended_database_mode) {
+        crash_set_step("load_kavext");
         g_cancel_requested = 0;
         g_callback_count = 0;
         g_status_known = 0;
-        EnableWindow(g_scan_button, FALSE);
-        SetWindowTextA(g_status, "Lade KAVEXT...");
-        SetWindowTextA(g_current_file, g_database_status);
-        UpdateWindow(g_window);
+        if (g_scan_button != NULL && IsWindow(g_scan_button)) {
+            EnableWindow(g_scan_button, FALSE);
+        }
+        if (g_status != NULL && IsWindow(g_status)) {
+            SetWindowTextA(g_status, "Lade KAVEXT...");
+        }
+        if (g_current_file != NULL && IsWindow(g_current_file)) {
+            SetWindowTextA(g_current_file, g_database_status);
+        }
+        if (g_window != NULL && IsWindow(g_window)) {
+            UpdateWindow(g_window);
+        }
         database_load_result = kav_count_clamav_signatures(
             g_database_name, &extended_signature_count, scan_progress, NULL);
-        if (IsWindow(g_window)) {
+        if (g_window != NULL && IsWindow(g_window) && g_scan_button != NULL) {
             EnableWindow(g_scan_button, TRUE);
         }
         if (database_load_result != KAV_SCAN_OK) {
             if (database_load_result == KAV_SCAN_CANCELLED ||
-                !IsWindow(g_window)) {
-                if (IsWindow(g_window)) {
+                g_window == NULL || !IsWindow(g_window)) {
+                if (g_window != NULL && IsWindow(g_window)) {
                     DestroyWindow(g_window);
                 }
                 kav_free_clamav_cache();
@@ -614,23 +765,37 @@ int kav_ui_run(HINSTANCE instance, int show_command,
                               "vollstaendig eingelesen werden."
                             : database_error,
                         KAV_APP_NAME, MB_OK | MB_ICONERROR);
-            DestroyWindow(g_window);
+            if (g_window != NULL && IsWindow(g_window)) {
+                DestroyWindow(g_window);
+            }
             kav_free_clamav_cache();
             kav_free_signatures(g_signatures);
             return 1;
         }
-        wsprintfA(g_database_status, "Erweiterte Datenbank: %lu Signaturen",
+        _snprintf(g_database_status, sizeof(g_database_status),
+                  "Erweiterte Datenbank: %lu Signaturen",
                   extended_signature_count);
-        SetWindowTextA(g_current_file, g_database_status);
-        SetWindowTextA(g_status, "Bereit");
-        SendMessageA(g_progress, PBM_SETPOS, 0, 0);
-        SetWindowTextA(g_percent, "0 %");
+        g_database_status[sizeof(g_database_status) - 1] = '\0';
+        if (g_current_file != NULL && IsWindow(g_current_file)) {
+            SetWindowTextA(g_current_file, g_database_status);
+        }
+        if (g_status != NULL && IsWindow(g_status)) {
+            SetWindowTextA(g_status, "Bereit");
+        }
+        if (g_progress != NULL && IsWindow(g_progress)) {
+            SendMessageA(g_progress, PBM_SETPOS, 0, 0);
+        }
+        if (g_percent != NULL && IsWindow(g_percent)) {
+            SetWindowTextA(g_percent, "0 %");
+        }
     }
 
+    crash_set_step("message_loop");
     while ((message_result = GetMessageA(&message, NULL, 0, 0)) > 0) {
         TranslateMessage(&message);
         DispatchMessageA(&message);
     }
+    crash_set_step("ui_cleanup");
     kav_free_clamav_cache();
     kav_free_signatures(g_signatures);
     return message_result == -1 ? 1 : (int)message.wParam;

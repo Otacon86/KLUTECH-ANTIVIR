@@ -1,0 +1,154 @@
+/* 
+ * crash.c - Crash handler for Windows (Open Watcom compatible version)
+ * Win32-only crash handler (DOS-Builds ignore this code)
+ */
+
+#define MAX_PATH 260
+
+#if defined(_WIN32) || defined(__NT__) || defined(WIN95) || defined(WINNT)
+
+#include <windows.h>
+
+extern "C" {
+#endif /* WIN32 */
+
+/* Global variables */
+char g_crash_log_path[MAX_PATH];
+char g_crash_step[128] = "initialisierung";
+
+void crash_log_init(char *exe_name)
+{
+    char module_path[MAX_PATH];
+    char *slash;
+    char *fslash;
+
+    /* Get current executable path */
+    strcpy(module_path, "\0");
+    if (GetModuleFileNameA(NULL, module_path, MAX_PATH) > 0) {
+        module_path[MAX_PATH - 1] = '\0';
+        slash = strrchr(module_path, '\\');
+        fslash = strrchr(module_path, '/');
+        if (fslash != NULL && (slash == NULL || fslash > slash)) {
+            slash = fslash;
+        }
+        if (slash != NULL) {
+            *(slash + 1) = '\0';
+            strcat(g_crash_log_path, "crash.log");
+        }
+    }
+}
+
+void crash_set_step(char *step)
+{
+    char step_copy[MAX_PATH];
+    
+    /* Handle NULL input */
+    if (step == NULL || strcpy(step_copy, "") == NULL) {
+        lstrcpyA(g_crash_step, "(null)");
+        return;
+    }
+    
+    /* Copy string to local copy to avoid buffer issues */
+    strcpy(step_copy, step);
+    lstrcpynA(g_crash_step, step_copy, sizeof(g_crash_step));
+}
+
+void crash_log(char *prefix, char *format, ...)
+{
+    char msg[512];
+    char line[700];
+    
+    /* Handle NULL prefix */
+    if (prefix != NULL && prefix[0] != '\0') {
+        strcpy(msg, "APP");
+    } else {
+        strcpy(msg, "(null)");
+    }
+    
+    /* Use sprintf instead of vsnprintf for compatibility */
+    if (format != NULL && format[0] != '\0') {
+        sprintf(line, "[%s] [%s] %s", msg, g_crash_step, format);
+    } else {
+        sprintf(line, "[%s] [%s] ", msg, g_crash_step);
+    }
+    
+    /* Write to crash log file */
+    write_line_immediate(line);
+}
+
+/* Simple log writing function - Windows-specific only */
+void write_line_immediate(char *line)
+{
+    HANDLE hFile;
+    DWORD written;
+    DWORD len;
+    
+    if (line == NULL) {
+        return;
+    }
+    
+    /* Get line length */
+    len = 0;
+    while (line[len] != '\0') {
+        len++;
+    }
+    
+    /* Open or create crash log file */
+    hFile = CreateFileA(
+        g_crash_log_path,
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+    
+    if (hFile != INVALID_HANDLE_VALUE) {
+        /* Seek to end of file */
+        SetFilePointer(hFile, 0, NULL, FILE_END);
+        
+        /* Write the line */
+        WriteFile(hFile, line, len, &written, NULL);
+        
+        /* Flush buffer */
+        FlushFileBuffers(hFile);
+        
+        /* Close handle */
+        CloseHandle(hFile);
+    }
+}
+
+/* SEH (Structured Exception Handler) filter - Windows specific */
+
+LONG WINAPI crash_seh_filter(EXCEPTION_POINTERS *ep)
+{
+    void *exc_addr;
+    void *eax_val;
+    void *edx_val;
+    DWORD exc_code;
+
+    if (ep != NULL) {
+        if (ep->ExceptionRecord != NULL) {
+            exc_addr = ep->ExceptionRecord->ExceptionAddress;
+            exc_code = ep->ExceptionRecord->ExceptionCode;
+        }
+        if (ep->ContextRecord != NULL) {
+            eax_val = ep->ContextRecord->Eax;
+            edx_val = ep->ContextRecord->Edx;
+        }
+    }
+
+    crash_log("CRASH", "Code=0x%08lX Addr=%p EAX=%p EDX=%p",
+              (unsigned long)exc_code, exc_addr, eax_val, edx_val);
+    
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+int crash_install_handler(void)
+{
+    SetUnhandledExceptionFilter(crash_seh_filter);
+    return 1;
+}
+
+#endif /* WIN32 */

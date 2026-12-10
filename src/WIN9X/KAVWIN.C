@@ -1,4 +1,7 @@
+#include <string.h>
+#include <windows.h>
 #include "kav.h"
+#include "crash.h"
 
 #define KAV_SEARCH_ROOT_COUNT 6
 
@@ -9,6 +12,9 @@ static int append_path(char output[MAX_PATH], const char *parent,
     size_t name_length;
     size_t separator_length;
 
+    if (output == NULL || parent == NULL || name == NULL) {
+        return 0;
+    }
     parent_length = strlen(parent);
     name_length = strlen(name);
     separator_length = parent_length != 0 &&
@@ -29,6 +35,9 @@ static int parent_directory(char path[MAX_PATH])
 {
     char *separator;
 
+    if (path == NULL) {
+        return 0;
+    }
     separator = strrchr(path, '\\');
     if (separator == NULL) {
         return 0;
@@ -52,6 +61,9 @@ static void add_search_roots(char roots[KAV_SEARCH_ROOT_COUNT][MAX_PATH],
     unsigned int index;
     int duplicate;
 
+    if (roots == NULL || root_count == NULL || base == NULL || base[0] == '\0') {
+        return;
+    }
     lstrcpynA(candidate, base, MAX_PATH);
     for (depth = 0; depth < 3; ++depth) {
         duplicate = 0;
@@ -110,11 +122,8 @@ static int select_extended_database(char database_name[MAX_PATH])
     unsigned int root_count;
     unsigned int index;
 
+    crash_set_step("select_extended_db");
     root_count = 0;
-    length = GetCurrentDirectoryA(MAX_PATH, current_directory);
-    if (length != 0 && length < MAX_PATH) {
-        add_search_roots(roots, &root_count, current_directory);
-    }
     length = GetModuleFileNameA(NULL, executable, MAX_PATH);
     if (length != 0 && length < MAX_PATH) {
         executable[length] = '\0';
@@ -125,8 +134,13 @@ static int select_extended_database(char database_name[MAX_PATH])
             add_search_roots(roots, &root_count, application_directory);
         }
     }
+    length = GetCurrentDirectoryA(MAX_PATH, current_directory);
+    if (length != 0 && length < MAX_PATH) {
+        add_search_roots(roots, &root_count, current_directory);
+    }
     for (index = 0; index < root_count; ++index) {
         if (extended_directory(roots[index], database_name)) {
+            crash_log("KAVWIN", "Extended DB selected: %s", database_name);
             return 1;
         }
     }
@@ -185,9 +199,21 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance,
                    LPSTR command_line, int show_command)
 {
     char database_name[MAX_PATH];
+    int result;
 
     (void)previous_instance;
+
+    crash_log_init("KAVWIN");
+    crash_set_step("init");
+    crash_install_handler();
+    crash_log("KAVWIN", "KAVWIN starting");
+
+    CoInitialize(NULL);
+
+    crash_set_step("parse_args");
     if (!parse_database_argument(command_line, database_name)) {
+        crash_log("KAVWIN", "Invalid command line arguments");
+        CoUninitialize();
         MessageBoxA(NULL, "Aufruf: KAVWIN [Signaturdatenbank]",
                     KAV_APP_NAME, MB_OK | MB_ICONERROR);
         return 1;
@@ -195,6 +221,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance,
     if (database_name[0] == '\0') {
         select_extended_database(database_name);
     }
-    return kav_ui_run(instance, show_command,
-                      database_name[0] == '\0' ? NULL : database_name);
+    crash_set_step("kav_ui_run");
+    crash_log("KAVWIN", "Entering kav_ui_run (db=%s)",
+              database_name[0] == '\0' ? "<default>" : database_name);
+    result = kav_ui_run(instance, show_command,
+                        database_name[0] == '\0' ? NULL : database_name);
+    crash_set_step("shutdown");
+    crash_log("KAVWIN", "kav_ui_run exited with %d", result);
+    CoUninitialize();
+    return result;
 }

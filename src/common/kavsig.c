@@ -1,5 +1,5 @@
 #include <string.h>
-#include "kavsig.h"
+#include "kav.h"
 
 static int hex_value(int character)
 {
@@ -62,7 +62,8 @@ int kav_parse_signature(const char *line, KavSignature *signature)
     return 1;
 }
 
-void kav_build_prefix(const KavSignature *signature, unsigned int *prefix)
+void kav_build_prefix(const KavSignature *signature,
+                      unsigned int prefix[KAV_SIGNATURE_SIZE])
 {
     unsigned int index;
     unsigned int matched;
@@ -85,22 +86,24 @@ void kav_build_prefix(const KavSignature *signature, unsigned int *prefix)
 }
 
 int kav_match_chunk(const KavSignature *signature,
-                    const unsigned int *prefix, unsigned int *matched,
-                    const unsigned char *chunk, unsigned int chunk_length)
+                    const unsigned int prefix[KAV_SIGNATURE_SIZE],
+                    unsigned int *matched,
+                    const unsigned char *buffer,
+                    unsigned int count)
 {
     unsigned int index;
 
     if (signature == NULL || prefix == NULL || matched == NULL ||
-        (chunk == NULL && chunk_length != 0) ||
+        (buffer == NULL && count != 0) ||
         signature->length == 0 || *matched >= signature->length) {
         return 0;
     }
-    for (index = 0; index < chunk_length; ++index) {
+    for (index = 0; index < count; ++index) {
         while (*matched > 0 &&
-               chunk[index] != signature->bytes[*matched]) {
+               buffer[index] != signature->bytes[*matched]) {
             *matched = prefix[*matched - 1];
         }
-        if (chunk[index] == signature->bytes[*matched]) {
+        if (buffer[index] == signature->bytes[*matched]) {
             ++(*matched);
         }
         if (*matched == signature->length) {

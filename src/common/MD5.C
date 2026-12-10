@@ -112,7 +112,7 @@ static void transform(unsigned long state[4], const unsigned char block[64])
     state[3] += d;
 }
 
-void kav_md5_init(KavMd5Context *context)
+void __cdecl kav_md5_init(KavMd5Context *context)
 {
     context->count[0] = 0;
     context->count[1] = 0;
@@ -122,7 +122,7 @@ void kav_md5_init(KavMd5Context *context)
     context->state[3] = 0x10325476UL;
 }
 
-void kav_md5_update(KavMd5Context *context, const unsigned char *data,
+void __cdecl kav_md5_update(KavMd5Context *context, const unsigned char *data,
                     unsigned int length)
 {
     unsigned int index;
@@ -149,7 +149,7 @@ void kav_md5_update(KavMd5Context *context, const unsigned char *data,
     memcpy(context->buffer + index, data + i, length - i);
 }
 
-void kav_md5_final(unsigned char digest[16], KavMd5Context *context)
+void __cdecl kav_md5_final(unsigned char digest[16], KavMd5Context *context)
 {
     static const unsigned char padding[64] = { 0x80 };
     unsigned char bits[8];
@@ -164,3 +164,4 @@ void kav_md5_final(unsigned char digest[16], KavMd5Context *context)
     encode(digest, context->state, 16);
     memset(context, 0, sizeof(*context));
 }
+

@@ -34,12 +34,23 @@ void kav_set_database_error(const char *path, const char *operation,
 {
     const char *error_path;
     const char *error_operation;
+    size_t needed;
 
     error_path = path == NULL ? "(unknown database path)" : path;
     error_operation = operation == NULL ? "database operation failed"
                                         : operation;
-    wsprintfA(g_database_error, "%s: %s (GetLastError=%lu)",
-              error_path, error_operation, (unsigned long)error);
+    needed = strlen(error_path) + strlen(error_operation) + 32;
+    if (needed < KAV_DATABASE_ERROR_SIZE) {
+        wsprintfA(g_database_error, "%s: %s (GetLastError=%lu)",
+                  error_path, error_operation, (unsigned long)error);
+    } else {
+        wsprintfA(g_database_error, "%*.*s: %*.*s (GetLastError=%lu)",
+                  (int)(KAV_DATABASE_ERROR_SIZE / 2 - 1),
+                  (int)(KAV_DATABASE_ERROR_SIZE / 2 - 1), error_path,
+                  (int)(KAV_DATABASE_ERROR_SIZE / 2 - 1),
+                  (int)(KAV_DATABASE_ERROR_SIZE / 2 - 1), error_operation,
+                  (unsigned long)error);
+    }
     OutputDebugStringA("KLUTECH ANTIVIR: ");
     OutputDebugStringA(g_database_error);
     OutputDebugStringA("\r\n");
@@ -598,20 +609,32 @@ static int scan_file_signatures(const char *file_name,
     if (signature_name != NULL && signature_name_size != 0) {
         signature_name[0] = '\0';
     }
+
+    SetLastError(NO_ERROR);
+    file = CreateFileA(file_name, GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        fprintf(stderr, "%s: CreateFileA failed (error %lu)\n",
+                file_name, (unsigned long)error);
+        SetLastError(error);
+        return KAV_SCAN_ERROR;
+    }
+
     for (index = 0; index < signature_count; ++index) {
-        SetLastError(NO_ERROR);
-        file = CreateFileA(file_name, GENERIC_READ,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (file == INVALID_HANDLE_VALUE) {
+        if (SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER &&
+            GetLastError() != NO_ERROR) {
             error = GetLastError();
-            fprintf(stderr, "%s: CreateFileA failed (error %lu)\n",
+            fprintf(stderr, "%s: SetFilePointer failed (error %lu)\n",
                     file_name, (unsigned long)error);
+            CloseHandle(file);
             SetLastError(error);
             return KAV_SCAN_ERROR;
         }
         kav_build_prefix(&signatures[index], prefix);
         matched = 0;
+        found = 0;
         for (;;) {
             if (callback != NULL &&
                 callback("Scanne Signaturen...", file_name, 0, 0, 0,
@@ -642,8 +665,9 @@ static int scan_file_signatures(const char *file_name,
                 break;
             }
         }
-        CloseHandle(file);
     }
+
+    CloseHandle(file);
     return KAV_SCAN_OK;
 }
 

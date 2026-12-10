@@ -30,11 +30,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CLAMAV_DIR = ROOT / "CLAMAV"
 VIRENDB_DIR = ROOT / "VIRENDB"
 DOS_OUTPUT_NAME = "KAVDOS.DAT"
+TEST_DOS_OUTPUT_NAME = "TESTDOS.DAT"
 MINI_OUTPUT_NAME = "KAVWMINI.DAT"
 EXTENDED_HDB_NAME = "KAVEXT.HDB"
 EXTENDED_NDB_NAME = "KAVEXT.NDB"
 MAX_DOS_SIGNATURES = 4096
 MAX_DOS_DATABASE_BYTES = 262_144
+MAX_TEST_DOS_DATABASE_BYTES = 1_363_148
 MAX_MINI_DATABASE_BYTES = 1_228_800
 
 
@@ -135,7 +137,7 @@ def main() -> int:
     with unpack_cvd_files(sigtool, databases) as (ndb_files, hdb_files):
         if not ndb_files:
             raise RuntimeError(
-                "No NDB files were extracted; KAVDOS.DAT and "
+                "No NDB files were extracted; KAVDOS.DAT, TESTDOS.DAT and "
                 "KAVWMINI.DAT cannot be regenerated."
             )
         with tempfile.TemporaryDirectory(
@@ -149,6 +151,7 @@ def main() -> int:
                 )
             )
             dos_staging = staging / DOS_OUTPUT_NAME
+            test_dos_staging = staging / TEST_DOS_OUTPUT_NAME
             mini_staging = staging / MINI_OUTPUT_NAME
             dos_converted, dos_skipped = convert_ndb_files(
                 ndb_files,
@@ -162,6 +165,20 @@ def main() -> int:
                 raise RuntimeError(
                     f"{DOS_OUTPUT_NAME} exceeds "
                     f"{MAX_DOS_DATABASE_BYTES} bytes"
+                )
+            test_dos_converted, test_dos_skipped = convert_ndb_files(
+                ndb_files,
+                test_dos_staging,
+                max_signatures=None,
+                database_date=database_date,
+                max_output_bytes=MAX_TEST_DOS_DATABASE_BYTES,
+                dos_only=True,
+            )
+            test_dos_size = test_dos_staging.stat().st_size
+            if test_dos_size > MAX_TEST_DOS_DATABASE_BYTES:
+                raise RuntimeError(
+                    f"{TEST_DOS_OUTPUT_NAME} exceeds "
+                    f"{MAX_TEST_DOS_DATABASE_BYTES} bytes"
                 )
             mini_converted, mini_skipped = convert_ndb_files(
                 ndb_files,
@@ -190,6 +207,10 @@ def main() -> int:
                     destination.unlink()
             os.replace(str(dos_staging), str(VIRENDB_DIR / DOS_OUTPUT_NAME))
             os.replace(
+                str(test_dos_staging),
+                str(VIRENDB_DIR / TEST_DOS_OUTPUT_NAME),
+            )
+            os.replace(
                 str(mini_staging), str(VIRENDB_DIR / MINI_OUTPUT_NAME)
             )
 
@@ -208,6 +229,12 @@ def main() -> int:
         f"Created {VIRENDB_DIR / DOS_OUTPUT_NAME} with {dos_converted} "
         f"signatures; skipped {dos_skipped} unsupported or over-limit rows; "
         f"{dos_size} of {MAX_DOS_DATABASE_BYTES} bytes."
+    )
+    print(
+        f"Created {VIRENDB_DIR / TEST_DOS_OUTPUT_NAME} with "
+        f"{test_dos_converted} signatures; skipped {test_dos_skipped} "
+        f"unsupported or over-limit rows; {test_dos_size} of "
+        f"{MAX_TEST_DOS_DATABASE_BYTES} bytes."
     )
     print(
         f"Created {VIRENDB_DIR / MINI_OUTPUT_NAME} with {mini_converted} "

@@ -28,3 +28,10 @@
 ## 5. Python-Tools (`tools/`)
 - Halte Skripte in `tools/` kompatibel ab **Python 3.8** und nutze ausschließlich die Python-Standardbibliothek (keine externen `pip`-Pakete voraussetzen).
 - Lade niemals automatisch Daten aus dem Internet (Offline-Prinzip für `update_db.bat` und alle Konverter).
+
+## 6. Terminal & Shell (PowerShell)
+- Nutze im Terminal standardmäßig **PowerShell** und keine `cmd.exe`-Syntax (kein `%VAR%`, kein `&&` in Windows PowerShell 5.1; nutze `$env:VAR` und `;` bzw. getrennte Zeilen).
+- Vor dem Aufruf von `wmake`, `wcl386` oder `wcc386` in PowerShell immer sicherstellen, dass `D:\WATCOM` gesetzt und im `PATH` enthalten ist:
+  `$env:WATCOM = "D:\WATCOM"; $env:PATH = "D:\WATCOM\BINNT;D:\WATCOM\BINNT64;$env:PATH"`
+- Starte `.bat`-Skripte aus PowerShell sauber mit `& .\skript.bat` und prüfe nach jedem Befehl `$LASTEXITCODE`.
+- Verwende keine Linux-/Unix-Befehle ohne Prüfung und fange fehlgeschlagene Befehle direkt ab, statt blind weiterzumachen.
