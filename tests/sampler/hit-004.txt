@@ -1,2 +1,0 @@
-KLUTECH ANTIVIR harmless sampler fixture
-Marker: KAV-SAMPLER-TEST-HIT-004
