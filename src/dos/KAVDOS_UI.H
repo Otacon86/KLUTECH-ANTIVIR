@@ -17,7 +17,9 @@ typedef struct {
 
 void kav_ui_init_screen(void);
 void kav_ui_restore_screen(void);
+void kav_ui_open_scan_window(void);
 int show_main_menu(void);
+void kav_ui_menu_refresh(void);
 int kav_ui_prompt_path(char *buffer, unsigned int buffer_size);
 void kav_ui_update_progress(unsigned int percent,
                             unsigned long checked,

@@ -158,15 +158,26 @@ static void bios_set_cursor_shape(unsigned short shape)
 void kav_ui_init_screen(void)
 {
     char title[80];
+    int title_len;
+    int title_col;
 
     /* Gesamten 80x25 Bildschirm blau loeschen und grauen Rahmen zeichnen */
     vram_fill_rect(0, 0, KAV_UI_ROWS - 1, KAV_UI_COLS - 1, ' ', KAV_ATTR_BG);
     vram_draw_double_box(0, 0, KAV_UI_ROWS - 1, KAV_UI_COLS - 1, KAV_ATTR_FRAME);
 
+    /* Graue vertikale Randstreifen links und rechts neben den Boxen (Spalte 1 und 78) */
+    vram_fill_rect(0, 1, KAV_UI_ROWS - 1, 1, ' ', KAV_ATTR_FRAME);
+    vram_fill_rect(0, KAV_UI_COLS - 2, KAV_UI_ROWS - 1, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
+
     /* Graue Kopfzeile */
     vram_fill_rect(1, 1, 1, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
-    sprintf(title, " KLUTECH ANTIVIR %s - MS-DOS Virenscanner", KAV_VERSION);
-    vram_write_text(1, 1, 60, title, KAV_ATTR_FRAME);
+    sprintf(title, "KLUTECH ANTIVIR %s - MS-DOS Virenscanner", KAV_VERSION);
+    title_len = (int)strlen(title);
+    title_col = 1 + (78 - title_len) / 2;
+    if (title_col < 1) {
+        title_col = 1;
+    }
+    vram_write_text(1, title_col, 78 - title_col, title, KAV_ATTR_FRAME);
 
     /* Trennlinie unter Kopfzeile */
     vram_put_char(2, 0, KAV_CH_ML, KAV_ATTR_FRAME);
@@ -192,19 +203,18 @@ void kav_ui_init_screen(void)
     vram_write_text(10, 4, 70,
                     "[0] Beenden (zurueck zu MS-DOS)", KAV_ATTR_TEXT);
 
-    /* Status- und Fortschrittsrahmen */
-    vram_draw_single_box(13, 2, 22, 77, KAV_ATTR_FRAME);
-    vram_write_text(13, 4, 24, " Scan-Status & Zaehler ", KAV_ATTR_FRAME);
-
     /* Fusszeile in Grau (max. 78 Zeichen, kein Zeilenumbruch) */
     vram_fill_rect(23, 1, 23, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
-    vram_write_text(23, 2, 76,
-                    "DB-Zugriff:(rb) [keine DB geladen]       Wahl:[0-4]",
-                    KAV_ATTR_FRAME);
 
-    kav_ui_update_progress(0U, 0UL, 0UL, 0UL, "Bereit.", "");
     bios_set_cursor_shape(0x2000U);
     bios_set_cursor(23, 66);
+}
+
+void kav_ui_open_scan_window(void)
+{
+    vram_draw_single_box(13, 2, 22, 77, KAV_ATTR_FRAME);
+    vram_write_text(13, 4, 20, " Virenpruefung ", KAV_ATTR_FRAME);
+    kav_ui_update_progress(0U, 0UL, 0UL, 0UL, "Bereit.", "");
 }
 
 void kav_ui_restore_screen(void)
@@ -214,10 +224,20 @@ void kav_ui_restore_screen(void)
     bios_set_cursor(0, 0);
 }
 
+static int menu_screen_ready = 0;
+
 int show_main_menu(void)
 {
-    kav_ui_init_screen();
+    if (!menu_screen_ready) {
+        kav_ui_init_screen();
+        menu_screen_ready = 1;
+    }
     return getch();
+}
+
+void kav_ui_menu_refresh(void)
+{
+    menu_screen_ready = 0;
 }
 void kav_ui_update_progress(unsigned int percent,
                             unsigned long checked,
@@ -228,40 +248,60 @@ void kav_ui_update_progress(unsigned int percent,
 {
     unsigned int filled;
     unsigned int i;
+    unsigned int fu_len;
     char line[76];
     char pct_text[8];
 
     if (percent > 100U) {
         percent = 100U;
     }
+    (void)skipped;
 
-    vram_write_text(14, 4, 9, "Status: ", KAV_ATTR_HINT);
-    vram_write_padded(14, 13, 62, status != NULL ? status : "", KAV_ATTR_TEXT);
-
-    vram_write_text(15, 4, 9, "Objekt: ", KAV_ATTR_HINT);
-    vram_write_padded(15, 13, 62,
+    /* "Pruefe: <Datei>" direkt ueber der Prozentleiste */
+    vram_write_text(14, 4, 8, "Pruefe: ", KAV_ATTR_HINT);
+    vram_write_padded(14, 12, 64,
                       current_item != NULL ? current_item : "", KAV_ATTR_TEXT);
 
     /* Prozent-Leiste (0..100%) mit 50 Segmenten */
-    vram_write_text(17, 4, 13, "Fortschritt:", KAV_ATTR_TEXT);
-    vram_put_char(17, 17, '[', KAV_ATTR_TEXT);
+    vram_write_text(15, 4, 13, "Fortschritt:", KAV_ATTR_TEXT);
+    vram_put_char(15, 17, '[', KAV_ATTR_TEXT);
     filled = (percent * 50U) / 100U;
     for (i = 0U; i < 50U; ++i) {
         if (i < filled) {
-            vram_put_char(17, 18 + (int)i, KAV_CH_FILL, KAV_ATTR_BAR_FILL);
+            vram_put_char(15, 18 + (int)i, KAV_CH_FILL, KAV_ATTR_BAR_FILL);
         } else {
-            vram_put_char(17, 18 + (int)i, KAV_CH_EMPT, KAV_ATTR_BAR_EMPTY);
+            vram_put_char(15, 18 + (int)i, KAV_CH_EMPT, KAV_ATTR_BAR_EMPTY);
         }
     }
-    vram_put_char(17, 68, ']', KAV_ATTR_TEXT);
+    vram_put_char(15, 68, ']', KAV_ATTR_TEXT);
     sprintf(pct_text, "%3u%%", percent);
-    vram_write_padded(17, 70, 5, pct_text, KAV_ATTR_HINT);
+    vram_write_padded(15, 70, 5, pct_text, KAV_ATTR_HINT);
 
-    /* Zaehler fuer Geprueft, Funde und Uebersprungen */
+    /* Zaehler fuer Geprueft und Prozent */
     sprintf(line,
-            "Geprueft: %-8lu   Funde: %-8lu   Uebersprungen: %-8lu",
-            checked, findings, skipped);
-    vram_write_padded(19, 4, 71, line, KAV_ATTR_TEXT);
+            "Geprueft: %-8lu   Prozent: %3u%%",
+            checked, percent);
+    vram_write_padded(16, 4, 71, line, KAV_ATTR_TEXT);
+
+    /* FUND-Anzeige im Scan-Bereich (statt auf unterster Zeile umzubrechen) */
+    if (findings > 0UL && status != NULL && status[0] != '\0') {
+        line[0] = (char)'F';
+        line[1] = (char)'U';
+        line[2] = (char)'N';
+        line[3] = (char)'D';
+        line[4] = (char)':';
+        line[5] = (char)' ';
+        fu_len = 0U;
+        while (status[fu_len] != '\0' &&
+               (6U + fu_len) < (sizeof(line) - 1U)) {
+            line[6U + fu_len] = status[fu_len];
+            ++fu_len;
+        }
+        line[6U + fu_len] = '\0';
+        vram_write_padded(17, 4, 71, line, KAV_ATTR_HINT);
+    } else {
+        vram_write_padded(17, 4, 71, "", KAV_ATTR_TEXT);
+    }
 }
 
 int kav_ui_prompt_path(char *buffer, unsigned int buffer_size)
@@ -299,7 +339,7 @@ int kav_ui_prompt_path(char *buffer, unsigned int buffer_size)
             (void)getch();
             continue;
         }
-        if (ch == 27) {
+        if (ch == 27 || ch == 'Q' || ch == 'q') {
             bios_set_cursor_shape(0x2000U);
             return 0;
         }
@@ -354,7 +394,7 @@ void kav_ui_set_database_line(const char *db_path, int in_xms,
     const char *mem;
     unsigned int len;
 
-    mem = in_xms ? "XMS" : "RAM ";
+    mem = in_xms ? "XMS" : "RAM";
     if (db_path != NULL && db_path[0] != '\0') {
         sprintf(line, "DB-Zugriff:(rb) %-22.22s [%s] %lu Sig. [0-4]",
                 db_path, mem, sig_count);

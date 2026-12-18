@@ -5,8 +5,8 @@ IDI_KAVWIN ICON "RES\\KAVWIN.ICO"
 LANGUAGE 0x07, 0x01
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,2612,7,0
- PRODUCTVERSION 0,2612,7,0
+ FILEVERSION 0,2701,7,0
+ PRODUCTVERSION 0,2701,7,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x4L
@@ -25,10 +25,10 @@ BEGIN
             VALUE "FileDescription", "Klutech Antivir 2027 - Dateiscanner fuer Windows\0"
             VALUE "OriginalFilename", "KAVWIN.EXE\0"
 #endif
-            VALUE "FileVersion", "0.2612.07\0"
+            VALUE "FileVersion", "0.2701.07\0"
             VALUE "LegalCopyright", "Copyright (c) 2026-2027 Klutech (Otacon86) - MIT License\0"
             VALUE "ProductName", "Klutech Antivir 2027\0"
-            VALUE "ProductVersion", "0.2612.07\0"
+            VALUE "ProductVersion", "0.2701.07\0"
         END
     END
     BLOCK "VarFileInfo"

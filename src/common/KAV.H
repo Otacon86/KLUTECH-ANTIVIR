@@ -13,7 +13,7 @@ typedef unsigned long DWORD;
 typedef void *HINSTANCE;
 #endif
 
-#define KAV_VERSION "0.2612"
+#define KAV_VERSION "0.2701"
 #define KAV_APP_NAME "Klutech Antivir 2027"
 #define KAV_DATABASE_DIR "VIRENDB"
 #define KAV_SIGNATURE_SIZE 64U

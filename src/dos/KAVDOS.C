@@ -18,6 +18,10 @@ static unsigned short xms_off;
 static unsigned long xms_db_handle;
 static unsigned long xms_db_size;
 static void __far *xms_db_ptr;
+static void (__far *xms_entry)(void) = NULL;
+
+/* Vorwaertsdeklaration fuer Debug-Log (wird spaeter definiert) */
+static void kav_debug_log(const char *tag, int code, const char *detail);
 
 /* INT 24h Critical-Error-Handler */
 static int (__interrupt __far *old_int24)(void);
@@ -26,51 +30,78 @@ static int (__interrupt __far *old_int24)(void);
 static unsigned char *ram_db_buf = NULL;
 static unsigned long ram_db_size = 0;
 static int database_in_ram = 0;
+static int database_in_xms = 0;
 
 static int xms_detect(void)
 {
     union REGS regs;
     struct SREGS sregs;
 
+    xms_available = 0;
+    xms_seg = 0;
+    xms_off = 0;
+    xms_entry = NULL;
+
+    /* 1. XMS-Treiberinstallation pruefen (INT 2Fh, AX=4300h -> AL=80h) */
+    memset(&regs, 0, sizeof(regs));
+    segread(&sregs);
     regs.x.ax = 0x4300;
     int86x(0x2F, &regs, &regs, &sregs);
     if (regs.h.al != 0x80) {
         return 0;
     }
+
+    /* 2. XMS-Einsprungadresse abfragen (INT 2Fh, AX=4310h -> ES:BX) */
+    memset(&regs, 0, sizeof(regs));
+    segread(&sregs);
+    regs.x.ax = 0x4310;
+    int86x(0x2F, &regs, &regs, &sregs);
     xms_seg = sregs.es;
     xms_off = regs.x.bx;
-    return 1;
-}
-
-/* FAR CALL an den XMS-Treiber über push/push/retf */
-static void xms_far_call(void)
-{
-    __asm {
-        push    word ptr [xms_off]
-        push    word ptr [xms_seg]
-        retf
+    if (xms_seg == 0 && xms_off == 0) {
+        return 0;
     }
+
+    xms_entry = (void (__far *)(void))MK_FP(xms_seg, xms_off);
+    xms_available = 1;
+    return 1;
 }
 
 static unsigned long xms_alloc(unsigned long kb)
 {
+    void (__far *fn)(void);
     unsigned short handle = 0;
-    unsigned char ret_ah = 0;
+    unsigned short req_kb;
+    unsigned short ret_ax = 0;
 
+    if (!xms_available || xms_entry == NULL || kb == 0UL || kb > 0xFFFFUL) {
+        return 0UL;
+    }
+
+    fn = xms_entry;
+    req_kb = (unsigned short)kb;
+
+    /* XMS 09h: Allocate EMB (DX = KB -> AX = 1 bei Erfolg, DX = Handle) */
     __asm {
+        push    bx
+        push    cx
+        push    si
+        push    di
         push    ds
         push    es
-        mov     ax, word ptr [xms_seg]
-        mov     es, ax
         mov     ah, 0x09
-        mov     dx, word ptr [kb]
-        call    xms_far_call
-        mov     byte ptr [ret_ah], ah
-        mov     word ptr [handle], dx
+        mov     dx, word ptr [req_kb]
+        call    dword ptr [fn]
         pop     es
         pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        pop     bx
+        mov     word ptr [ret_ax], ax
+        mov     word ptr [handle], dx
     }
-    if (ret_ah != 0) {
+    if (ret_ax != 1U || handle == 0U) {
         return 0UL;
     }
     return (unsigned long)handle;
@@ -78,115 +109,181 @@ static unsigned long xms_alloc(unsigned long kb)
 
 static int xms_lock(unsigned long handle, void __far **ptr)
 {
-    union REGS regs;
-    struct SREGS sregs;
-    unsigned long lin = 0;
-    unsigned char ret_ah = 0;
+    void (__far *fn)(void);
+    unsigned short xms_handle;
+    unsigned short ret_ax = 0;
+    unsigned short lin_lo = 0;
+    unsigned short lin_hi = 0;
 
-    regs.h.ah = 0x0B;
-    regs.x.dx = (unsigned int)handle;
-    sregs.es = xms_seg;
-    int86x(0x2F, &regs, &regs, &sregs);
-    /* int86x funktioniert nicht für FAR CALL des XMS-Treibers.
-       Daher Inline-Assembler: */
-    (void)regs;
-    (void)sregs;
-
-    __asm {
-        push    ds
-        push    es
-        mov     ax, word ptr [xms_seg]
-        mov     es, ax
-        mov     ah, 0x0B
-        mov     dx, word ptr [handle]
-        call    xms_far_call
-        mov     byte ptr [ret_ah], ah
-        mov     word ptr [lin], bx
-        mov     word ptr [lin+2], dx
-        pop     es
-        pop     ds
-    }
-    if (ret_ah != 0) {
+    if (!xms_available || xms_entry == NULL ||
+        handle == 0UL || handle > 0xFFFFUL) {
         return 0;
     }
-    *ptr = MK_FP((unsigned short)((lin >> 16) & 0xFFFFU), (unsigned short)(lin & 0xFFFFU));
+
+    fn = xms_entry;
+    xms_handle = (unsigned short)handle;
+
+    /* XMS 0Ch: Lock EMB (DX = Handle -> AX = 1, DX:BX = lineare Adresse) */
+    __asm {
+        push    bx
+        push    cx
+        push    si
+        push    di
+        push    ds
+        push    es
+        mov     ah, 0x0C
+        mov     dx, word ptr [xms_handle]
+        call    dword ptr [fn]
+        pop     es
+        pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        mov     word ptr [ret_ax], ax
+        mov     word ptr [lin_lo], bx
+        mov     word ptr [lin_hi], dx
+        pop     bx
+    }
+    if (ret_ax != 1U) {
+        return 0;
+    }
+    if (ptr != NULL) {
+        *ptr = MK_FP(lin_hi, lin_lo);
+    }
     return 1;
 }
 
 static void xms_unlock(unsigned long handle)
 {
-    unsigned char ret_ah = 0;
+    void (__far *fn)(void);
+    unsigned short xms_handle;
+    unsigned short ret_ax = 0;
 
+    if (!xms_available || xms_entry == NULL ||
+        handle == 0UL || handle > 0xFFFFUL) {
+        return;
+    }
+
+    fn = xms_entry;
+    xms_handle = (unsigned short)handle;
+
+    /* XMS 0Dh: Unlock EMB (DX = Handle -> AX = 1 bei Erfolg) */
     __asm {
+        push    bx
+        push    cx
+        push    si
+        push    di
         push    ds
         push    es
-        mov     ax, word ptr [xms_seg]
-        mov     es, ax
-        mov     ah, 0x0C
-        mov     dx, word ptr [handle]
-        call    xms_far_call
-        mov     byte ptr [ret_ah], ah
+        mov     ah, 0x0D
+        mov     dx, word ptr [xms_handle]
+        call    dword ptr [fn]
         pop     es
         pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        pop     bx
+        mov     word ptr [ret_ax], ax
     }
-    (void)ret_ah;
+    (void)ret_ax;
 }
 
 static void xms_free(unsigned long handle)
 {
-    unsigned char ret_ah = 0;
+    void (__far *fn)(void);
+    unsigned short xms_handle;
+    unsigned short ret_ax = 0;
 
+    if (!xms_available || xms_entry == NULL ||
+        handle == 0UL || handle > 0xFFFFUL) {
+        return;
+    }
+
+    fn = xms_entry;
+    xms_handle = (unsigned short)handle;
+
+    /* XMS 0Ah: Free EMB (DX = Handle -> AX = 1 bei Erfolg) */
     __asm {
+        push    bx
+        push    cx
+        push    si
+        push    di
         push    ds
         push    es
-        mov     ax, word ptr [xms_seg]
-        mov     es, ax
         mov     ah, 0x0A
-        mov     dx, word ptr [handle]
-        call    xms_far_call
-        mov     byte ptr [ret_ah], ah
+        mov     dx, word ptr [xms_handle]
+        call    dword ptr [fn]
         pop     es
         pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        pop     bx
+        mov     word ptr [ret_ax], ax
     }
-    (void)ret_ah;
+    (void)ret_ax;
 }
 
+#pragma pack(push, 1)
 typedef struct XMSMoveStruct {
     unsigned long length;
-    unsigned long source_handle;
-    void __far *source_offset;
-    unsigned long dest_handle;
-    void __far *dest_offset;
+    unsigned short source_handle;
+    unsigned long source_offset;
+    unsigned short dest_handle;
+    unsigned long dest_offset;
 } XMSMoveStruct;
+#pragma pack(pop)
 
 static int xms_move_to(void __far *dest, unsigned long dest_handle,
                        const void __far *src, unsigned long src_handle,
                        unsigned long length)
 {
     XMSMoveStruct move;
-    unsigned int move_off;
-    unsigned char ret_ah = 0;
+    void (__far *fn)(void);
+    unsigned short move_seg;
+    unsigned short move_off;
+    unsigned short ret_ax = 0;
+
+    if (!xms_available || xms_entry == NULL ||
+        length == 0UL || (length & 1UL) != 0UL) {
+        return 0;
+    }
 
     move.length = length;
-    move.source_handle = src_handle;
-    move.source_offset = (void __far *)src;
-    move.dest_handle = dest_handle;
-    move.dest_offset = dest;
-    move_off = (unsigned int)&move;
+    move.source_handle = (unsigned short)src_handle;
+    move.source_offset = ((unsigned long)FP_SEG(src) << 16) |
+                         (unsigned long)FP_OFF(src);
+    move.dest_handle = (unsigned short)dest_handle;
+    move.dest_offset = ((unsigned long)FP_SEG(dest) << 16) |
+                       (unsigned long)FP_OFF(dest);
 
+    fn = xms_entry;
+    move_seg = FP_SEG(&move);
+    move_off = FP_OFF(&move);
+
+    /* XMS 0Bh: Move EMB (DS:SI -> XMSMoveStruct -> AX = 1 bei Erfolg) */
     __asm {
+        push    bx
+        push    cx
+        push    si
+        push    di
         push    ds
         push    es
-        mov     ax, word ptr [xms_seg]
-        mov     es, ax
-        mov     ah, 0x03
+        mov     ax, word ptr [move_seg]
+        mov     ds, ax
         mov     si, word ptr [move_off]
-        call    xms_far_call
-        mov     byte ptr [ret_ah], ah
+        mov     ah, 0x0B
+        call    dword ptr [fn]
         pop     es
         pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        pop     bx
+        mov     word ptr [ret_ax], ax
     }
-    return (ret_ah == 0) ? 1 : 0;
+    return (ret_ax == 1U) ? 1 : 0;
 }
 
 static int __interrupt __far int24_handler(void)
@@ -230,6 +327,37 @@ static void restore_int24(void)
     int86x(0x21, &regs, &regs, &sregs);
 }
 
+static void kav_debug_log(const char *tag, int code, const char *detail)
+{
+    FILE *log;
+    log = fopen("DEBUG.TXT", "a");
+    if (log != NULL) {
+        fprintf(log, "[%s] code=%d detail=%s\n",
+                tag != NULL ? tag : "",
+                code,
+                detail != NULL ? detail : "");
+        fclose(log);
+    }
+}
+
+static void cleanup_database_memory(void)
+{
+    if (xms_db_handle != 0UL) {
+        xms_unlock(xms_db_handle);
+        xms_free(xms_db_handle);
+        xms_db_handle = 0UL;
+        xms_db_size = 0UL;
+        xms_db_ptr = NULL;
+    }
+    if (ram_db_buf != NULL) {
+        free(ram_db_buf);
+        ram_db_buf = NULL;
+        ram_db_size = 0UL;
+    }
+    database_in_xms = 0;
+    database_in_ram = 0;
+}
+
 static int load_database_to_xms(const char *path)
 {
     FILE *file;
@@ -239,11 +367,15 @@ static int load_database_to_xms(const char *path)
     void __far *ptr;
     unsigned char *conv_buf;
     unsigned long total_read;
+    unsigned long to_read;
     size_t chunk;
-    int result = -1;
+    unsigned long move_len;
+    void __far *dest_ptr;
+    int locked;
 
     file = fopen(path, "rb");
     if (file == NULL) {
+        kav_debug_log("DB_FOPEN", -1, path);
         return -1;
     }
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -251,73 +383,101 @@ static int load_database_to_xms(const char *path)
         return -1;
     }
     file_size = ftell(file);
-    if (file_size < 0) {
+    if (file_size <= 0L) {
         fclose(file);
         return -1;
     }
     rewind(file);
 
-    kb_needed = (unsigned long)((file_size + 1023L) / 1024L);
+    kb_needed = ((unsigned long)file_size + 1023UL) / 1024UL;
     if (kb_needed == 0UL) {
         kb_needed = 1UL;
     }
 
-    if (!xms_available) {
+    if (!xms_available || xms_entry == NULL || kb_needed > 0xFFFFUL) {
         fclose(file);
         return -1;
     }
 
+    kav_debug_log("XMS_ALLOC_BEGIN", 0, path);
     handle = xms_alloc(kb_needed);
     if (handle == 0UL) {
+        kav_debug_log("XMS_ALLOC", -1, path);
         fclose(file);
         return -1;
     }
+    kav_debug_log("XMS_ALLOC_OK", (int)handle, path);
 
+    locked = 0;
+    ptr = NULL;
+    kav_debug_log("XMS_LOCK_BEGIN", 0, path);
     if (!xms_lock(handle, &ptr)) {
+        kav_debug_log("XMS_LOCK", -1, path);
         xms_free(handle);
         fclose(file);
         return -1;
     }
+    locked = 1;
+    kav_debug_log("XMS_LOCK_OK", 0, path);
 
-    conv_buf = (unsigned char *)malloc((size_t)file_size);
+    conv_buf = (unsigned char *)malloc(4098U);
     if (conv_buf == NULL) {
-        xms_unlock(handle);
+        kav_debug_log("XMS_MALLOC", -1, path);
+        if (locked) {
+            xms_unlock(handle);
+        }
         xms_free(handle);
         fclose(file);
         return -1;
     }
 
+    kav_debug_log("XMS_MOVE_BEGIN", 0, path);
     total_read = 0UL;
     while (total_read < (unsigned long)file_size) {
-        chunk = fread(conv_buf + total_read, 1,
-                      (size_t)(file_size - total_read), file);
+        to_read = (unsigned long)file_size - total_read;
+        if (to_read > 4096UL) {
+            to_read = 4096UL;
+        }
+        chunk = fread(conv_buf, 1, (size_t)to_read, file);
         if (chunk == 0) {
             break;
+        }
+        move_len = (unsigned long)chunk;
+        if ((move_len & 1UL) != 0UL) {
+            conv_buf[chunk] = 0;
+            move_len++;
+        }
+        dest_ptr = MK_FP((unsigned short)((total_read >> 16) & 0xFFFFU),
+                         (unsigned short)(total_read & 0xFFFFU));
+        if (!xms_move_to(dest_ptr, handle, conv_buf, 0UL, move_len)) {
+            kav_debug_log("XMS_MOVE", -1, path);
+            free(conv_buf);
+            fclose(file);
+            if (locked) {
+                xms_unlock(handle);
+            }
+            xms_free(handle);
+            return -1;
         }
         total_read += (unsigned long)chunk;
     }
     fclose(file);
+    free(conv_buf);
 
     if (total_read < (unsigned long)file_size) {
-        free(conv_buf);
-        xms_unlock(handle);
+        kav_debug_log("XMS_READ", -1, path);
+        if (locked) {
+            xms_unlock(handle);
+        }
         xms_free(handle);
         return -1;
     }
 
-    if (xms_move_to(ptr, handle, conv_buf, 0UL, (unsigned long)file_size)) {
-        xms_db_handle = handle;
-        xms_db_size = (unsigned long)file_size;
-        xms_db_ptr = ptr;
-        result = 0;
-    } else {
-        free(conv_buf);
-        xms_unlock(handle);
-        xms_free(handle);
-    }
-
-    free(conv_buf);
-    return result;
+    xms_db_handle = handle;
+    xms_db_size = (unsigned long)file_size;
+    xms_db_ptr = ptr;
+    kav_debug_log("XMS_MOVE_OK", 0, path);
+    return 0;
 }
 
 static int load_database_to_ram(const char *path)
@@ -330,6 +490,7 @@ static int load_database_to_ram(const char *path)
 
     file = fopen(path, "rb");
     if (file == NULL) {
+        kav_debug_log("RAM_FOPEN", -1, path);
         return -1;
     }
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -337,7 +498,8 @@ static int load_database_to_ram(const char *path)
         return -1;
     }
     file_size = ftell(file);
-    if (file_size < 0) {
+    if (file_size <= 0L || (unsigned long)file_size > 65534UL) {
+        kav_debug_log("RAM_SIZE", (int)(file_size > 65534L ? -2 : -1), path);
         fclose(file);
         return -1;
     }
@@ -345,6 +507,7 @@ static int load_database_to_ram(const char *path)
 
     buf = (unsigned char *)malloc((size_t)file_size);
     if (buf == NULL) {
+        kav_debug_log("RAM_MALLOC", -1, path);
         fclose(file);
         return -1;
     }
@@ -361,6 +524,7 @@ static int load_database_to_ram(const char *path)
     fclose(file);
 
     if ((unsigned long)total_read < (unsigned long)file_size) {
+        kav_debug_log("RAM_READ", -1, path);
         free(buf);
         return -1;
     }
@@ -379,7 +543,8 @@ static char default_database_path[KAV_DOS_PATH_SIZE];
 static unsigned long signature_count;
 static char signature_date[11];
 static char file_date[11];
-static int database_in_xms;
+static char program_dir[KAV_DOS_PATH_SIZE];
+static char last_found_sig_name[64];
 
 static int run_interactive_menu(void)
 {
@@ -391,21 +556,30 @@ static int run_interactive_menu(void)
         switch (choice) {
             case '1':
                 scan_path_interactive("A:\\");
+                kav_ui_menu_refresh();
                 break;
             case '2':
                 scan_path_interactive("B:\\");
+                kav_ui_menu_refresh();
                 break;
             case '3':
                 scan_path_interactive("C:\\");
+                kav_ui_menu_refresh();
                 break;
             case '4':
                 if (kav_ui_prompt_path(path_buf, sizeof(path_buf))) {
                     scan_path_interactive(path_buf);
                 }
+                kav_ui_menu_refresh();
                 break;
             case '0':
+            case 'Q':
+            case 'q':
             case 27:
+                kav_debug_log("MENU_EXIT", choice, "ESC/Q/q/0");
                 kav_ui_restore_screen();
+                restore_int24();
+                cleanup_database_memory();
                 return 0;
             default:
                 break;
@@ -474,6 +648,7 @@ static void scan_path_interactive(const char *path)
     memset(&scan_state, 0, sizeof(scan_state));
     kav_ui_update_progress(0, 0, 0, 0, "Suche...", root_path);
 
+    kav_ui_open_scan_window();
     scan_directory(root_path, &scan_state, signature_count);
 
     play_scan_complete_sound();
@@ -511,9 +686,13 @@ static unsigned char scan_buffer[KAV_DOS_SCAN_BUFFER_SIZE];
 
 typedef struct KavDosLineReader {
     FILE *file;
+    unsigned long db_offset;
+    unsigned long db_size;
     unsigned int position;
     unsigned int available;
     int eof;
+    int source_type;
+    int own_file;
 } KavDosLineReader;
 
 static int scan_database_file_for_file(const char *file_name,
@@ -526,8 +705,17 @@ static int scan_default_database_for_file(const char *file_name,
 
 static int cancel_requested(void)
 {
+    int ch;
+    int ch2;
+
     if (_kbhit()) {
-        return _getch() == 27;
+        ch = _getch();
+        if (ch == 0 || ch == 0xE0) {
+            ch2 = _getch();
+            (void)ch2;
+            return 0;
+        }
+        return (ch == 27 || ch == 'Q' || ch == 'q');
     }
     return 0;
 }
@@ -607,29 +795,124 @@ static void add_file_findings(KavDosScanState *state,
 static int next_database_character(KavDosLineReader *reader)
 {
     size_t count;
+    unsigned long remaining;
+    unsigned long move_len;
+    void __far *src_ptr;
 
-    if (reader->position >= reader->available) {
-        if (reader->eof) {
+    if (reader->position < reader->available) {
+        return database_buffer[reader->position++];
+    }
+
+    if (reader->eof) {
+        return -1;
+    }
+
+    reader->position = 0;
+    reader->available = 0;
+
+    if (reader->source_type == 1) {
+        if (ram_db_buf == NULL || reader->db_offset >= ram_db_size) {
+            reader->eof = 1;
             return -1;
         }
-        count = fread(database_buffer, 1, sizeof(database_buffer),
-                      reader->file);
-        reader->position = 0;
+        remaining = ram_db_size - reader->db_offset;
+        count = sizeof(database_buffer);
+        if ((unsigned long)count > remaining) {
+            count = (size_t)remaining;
+        }
+        memcpy(database_buffer, ram_db_buf + reader->db_offset, count);
+        reader->db_offset += (unsigned long)count;
+        reader->available = (unsigned int)count;
+        return database_buffer[reader->position++];
+    }
+    else if (reader->source_type == 2) {
+        if (xms_db_handle == 0UL || reader->db_offset >= xms_db_size) {
+            reader->eof = 1;
+            return -1;
+        }
+        remaining = xms_db_size - reader->db_offset;
+        count = sizeof(database_buffer);
+        if ((unsigned long)count > remaining) {
+            count = (size_t)remaining;
+        }
+        move_len = (unsigned long)count;
+        if ((move_len & 1UL) != 0UL) {
+            move_len++;
+        }
+        src_ptr = MK_FP((unsigned short)((reader->db_offset >> 16) & 0xFFFFU),
+                         (unsigned short)(reader->db_offset & 0xFFFFU));
+        if (!xms_move_to(database_buffer, 0UL, src_ptr, xms_db_handle, move_len)) {
+            kav_debug_log("XMS_READ", -1, "xms move failed");
+            reader->eof = 1;
+            return -2;
+        }
+        reader->db_offset += (unsigned long)count;
+        reader->available = (unsigned int)count;
+        return database_buffer[reader->position++];
+    }
+    else {
+        if (reader->file == NULL) {
+            reader->eof = 1;
+            return -1;
+        }
+        count = fread(database_buffer, 1, sizeof(database_buffer), reader->file);
         reader->available = (unsigned int)count;
         if (count == 0) {
             reader->eof = 1;
-            return ferror(reader->file) ? -2 : -1;
+            if (ferror(reader->file)) {
+                kav_debug_log("DB_READ", -2, "read error");
+                return -2;
+            }
+            return -1;
         }
+        return database_buffer[reader->position++];
     }
-    return database_buffer[reader->position++];
 }
 
-static void init_database_reader(KavDosLineReader *reader, FILE *file)
+static int init_database_reader(KavDosLineReader *reader, const char *database_name)
 {
-    reader->file = file;
-    reader->position = 0;
-    reader->available = 0;
+    reader->file = NULL;
+    reader->db_offset = 0UL;
+    reader->db_size = 0UL;
+    reader->position = 0U;
+    reader->available = 0U;
     reader->eof = 0;
+    reader->source_type = 0;
+    reader->own_file = 0;
+
+    if (database_name != NULL && default_database_path[0] != '\0' &&
+        _stricmp(database_name, default_database_path) == 0) {
+        if (database_in_xms && xms_db_handle != 0UL) {
+            reader->source_type = 2;
+            reader->db_size = xms_db_size;
+            return 0;
+        }
+        if (database_in_ram && ram_db_buf != NULL) {
+            reader->source_type = 1;
+            reader->db_size = ram_db_size;
+            return 0;
+        }
+    }
+
+    if (database_name != NULL) {
+        reader->file = fopen(database_name, "rb");
+        if (reader->file == NULL) {
+            return -1;
+        }
+        reader->own_file = 1;
+        return 0;
+    }
+
+    return -1;
+}
+
+static void close_database_reader(KavDosLineReader *reader)
+{
+    if (reader->source_type == 0 && reader->own_file && reader->file != NULL) {
+        fclose(reader->file);
+        reader->file = NULL;
+        reader->own_file = 0;
+    }
 }
 
 static int read_database_line(KavDosLineReader *reader, char *line,
@@ -646,6 +929,7 @@ static int read_database_line(KavDosLineReader *reader, char *line,
     too_long = 0;
     for (;;) {
         if ((characters & 0x7fU) == 0 && cancel_requested()) {
+            kav_debug_log("DB_READ", KAV_DOS_SCAN_CANCELLED, "abort");
             return KAV_DOS_SCAN_CANCELLED;
         }
         read_status = next_database_character(reader);
@@ -671,6 +955,7 @@ static int read_database_line(KavDosLineReader *reader, char *line,
     }
 
     if (too_long) {
+        kav_debug_log("DB_READ", -1, "line too long");
         return -1;
     }
     if (length > 0 && line[length - 1] == '\r') {
@@ -688,6 +973,7 @@ static int file_has_signature(FILE *file, const char *file_name,
     size_t count;
 
     if (fseek(file, 0, SEEK_SET) != 0) {
+        kav_debug_log("SCAN_READ", -1, file_name);
         printf("Lesefehler: %s\n", file_name);
         return -1;
     }
@@ -705,6 +991,7 @@ static int file_has_signature(FILE *file, const char *file_name,
         }
         if (count < sizeof(scan_buffer)) {
             if (ferror(file)) {
+                kav_debug_log("SCAN_READ", -1, file_name);
                 printf("Lesefehler: %s\n", file_name);
                 return -1;
             }
@@ -801,7 +1088,6 @@ static void get_file_date(const char *path, char date[11])
 
 static int load_database_file(const char *database_name)
 {
-    FILE *database;
     KavDosLineReader reader;
     char line[KAV_DOS_LINE_SIZE];
     char current_date[11];
@@ -810,8 +1096,7 @@ static int load_database_file(const char *database_name)
     int line_result;
     int parsed;
 
-    database = fopen(database_name, "rb");
-    if (database == NULL) {
+    if (init_database_reader(&reader, database_name) != 0) {
         printf("Signaturdatei nicht lesbar: %s (errno %d)\n",
                database_name, errno);
         return -1;
@@ -819,7 +1104,6 @@ static int load_database_file(const char *database_name)
     current_date[0] = '\0';
     get_file_date(database_name, current_date);
     keep_latest_date(file_date, current_date);
-    init_database_reader(&reader, database);
     line_number = 0;
     while ((line_result = read_database_line(&reader, line,
                                               sizeof(line))) > 0) {
@@ -829,7 +1113,7 @@ static int load_database_file(const char *database_name)
             if (parsed < 0) {
                 printf("%s:%lu: ungueltiges Datenbank-Datum\n",
                        database_name, line_number);
-                fclose(database);
+                close_database_reader(&reader);
                 return -1;
             }
             if (parsed > 0) {
@@ -841,35 +1125,29 @@ static int load_database_file(const char *database_name)
         if (parsed < 0) {
             printf("%s:%lu: ungueltige Signaturzeile\n",
                    database_name, line_number);
-            fclose(database);
+            close_database_reader(&reader);
             return -1;
         }
         if (parsed > 0) {
             if (signature_count >= KAV_DOS_MAX_SIGNATURES) {
                 printf("Limit von %u Signaturen ueberschritten.\n",
                        KAV_DOS_MAX_SIGNATURES);
-                fclose(database);
+                close_database_reader(&reader);
                 return -1;
             }
             ++signature_count;
         }
     }
+    close_database_reader(&reader);
     if (line_result == KAV_DOS_SCAN_CANCELLED) {
-        fclose(database);
         return KAV_DOS_SCAN_CANCELLED;
     }
     if (line_result < 0) {
-        if (ferror(database)) {
+        if (reader.source_type == 0 && reader.file != NULL && ferror(reader.file)) {
             printf("%s: Lesefehler in Signaturdatei.\n", database_name);
         } else {
             printf("%s: Signaturzeile ist zu lang.\n", database_name);
         }
-        fclose(database);
-        return -1;
-    }
-    if (fclose(database) != 0) {
-        printf("%s: Fehler beim Schliessen der Signaturdatei "
-               "(errno %d).\n", database_name, errno);
         return -1;
     }
     return 0;
@@ -878,32 +1156,115 @@ static int load_database_file(const char *database_name)
 static int load_default_database(void)
 {
     struct find_t entry;
-    static const char *const candidates[] = {
-        "VIRENDB\\KAVDOS.DAT",
-        "..\\VIRENDB\\KAVDOS.DAT",
-        "..\\..\\VIRENDB\\KAVDOS.DAT"
-    };
+    char cand_prog_kavdos[KAV_DOS_PATH_SIZE];
+    char cand_prog_testdos[KAV_DOS_PATH_SIZE];
+    char cand_drive_kavdos[KAV_DOS_PATH_SIZE];
+    char cand_drive_testdos[KAV_DOS_PATH_SIZE];
+    char cand_rel_kavdos1[] = "VIRENDB\\KAVDOS.DAT";
+    char cand_rel_kavdos2[] = "..\\VIRENDB\\KAVDOS.DAT";
+    char cand_rel_kavdos3[] = "..\\..\\VIRENDB\\KAVDOS.DAT";
+    char cand_rel_testdos1[] = "VIRENDB\\TESTDOS.DAT";
+    char cand_rel_testdos2[] = "..\\VIRENDB\\TESTDOS.DAT";
+    char cand_rel_testdos3[] = "..\\..\\VIRENDB\\TESTDOS.DAT";
+    const char *candidates[10];
     const char *relative_path;
     unsigned int attributes;
-    unsigned int index;
+    unsigned int cand_count;
+    unsigned int i;
     int find_result;
+    unsigned drive_num;
+    char drive_letter;
 
     attributes = _A_NORMAL | _A_RDONLY | _A_HIDDEN | _A_SYSTEM | _A_ARCH;
     default_database_path[0] = '\0';
     relative_path = NULL;
     find_result = 0;
-    for (index = 0; index < sizeof(candidates) / sizeof(candidates[0]);
-         ++index) {
-        find_result = _dos_findfirst(candidates[index], attributes, &entry);
+    cand_count = 0U;
+
+    /* 1. Verzeichnis aus argv[0] */
+    if (program_dir[0] != '\0') {
+        if (append_path(cand_prog_kavdos, sizeof(cand_prog_kavdos),
+                        program_dir, "KAVDOS.DAT")) {
+            candidates[cand_count++] = cand_prog_kavdos;
+        }
+        if (append_path(cand_prog_testdos, sizeof(cand_prog_testdos),
+                        program_dir, "TESTDOS.DAT")) {
+            candidates[cand_count++] = cand_prog_testdos;
+        }
+    }
+
+    /* 2. Aktuelles Laufwerk:\VIRENDB\KAVDOS.DAT / TESTDOS.DAT */
+    _dos_getdrive(&drive_num);
+    if (drive_num >= 1 && drive_num <= 26) {
+        drive_letter = (char)('A' + drive_num - 1);
+        cand_drive_kavdos[0] = drive_letter;
+        cand_drive_kavdos[1] = ':';
+        cand_drive_kavdos[2] = '\\';
+        cand_drive_kavdos[3] = 'V';
+        cand_drive_kavdos[4] = 'I';
+        cand_drive_kavdos[5] = 'R';
+        cand_drive_kavdos[6] = 'E';
+        cand_drive_kavdos[7] = 'N';
+        cand_drive_kavdos[8] = 'D';
+        cand_drive_kavdos[9] = 'B';
+        cand_drive_kavdos[10] = '\\';
+        cand_drive_kavdos[11] = 'K';
+        cand_drive_kavdos[12] = 'A';
+        cand_drive_kavdos[13] = 'V';
+        cand_drive_kavdos[14] = 'D';
+        cand_drive_kavdos[15] = 'O';
+        cand_drive_kavdos[16] = 'S';
+        cand_drive_kavdos[17] = '.';
+        cand_drive_kavdos[18] = 'D';
+        cand_drive_kavdos[19] = 'A';
+        cand_drive_kavdos[20] = 'T';
+        cand_drive_kavdos[21] = '\0';
+        candidates[cand_count++] = cand_drive_kavdos;
+
+        cand_drive_testdos[0] = drive_letter;
+        cand_drive_testdos[1] = ':';
+        cand_drive_testdos[2] = '\\';
+        cand_drive_testdos[3] = 'V';
+        cand_drive_testdos[4] = 'I';
+        cand_drive_testdos[5] = 'R';
+        cand_drive_testdos[6] = 'E';
+        cand_drive_testdos[7] = 'N';
+        cand_drive_testdos[8] = 'D';
+        cand_drive_testdos[9] = 'B';
+        cand_drive_testdos[10] = '\\';
+        cand_drive_testdos[11] = 'T';
+        cand_drive_testdos[12] = 'E';
+        cand_drive_testdos[13] = 'S';
+        cand_drive_testdos[14] = 'T';
+        cand_drive_testdos[15] = 'D';
+        cand_drive_testdos[16] = 'O';
+        cand_drive_testdos[17] = 'S';
+        cand_drive_testdos[18] = '.';
+        cand_drive_testdos[19] = 'D';
+        cand_drive_testdos[20] = 'A';
+        cand_drive_testdos[21] = 'T';
+        cand_drive_testdos[22] = '\0';
+        candidates[cand_count++] = cand_drive_testdos;
+    }
+
+    /* 3. Statische relative Pfade (KAVDOS.DAT und TESTDOS.DAT) */
+    candidates[cand_count++] = cand_rel_kavdos1;
+    candidates[cand_count++] = cand_rel_kavdos2;
+    candidates[cand_count++] = cand_rel_kavdos3;
+    candidates[cand_count++] = cand_rel_testdos1;
+    candidates[cand_count++] = cand_rel_testdos2;
+    candidates[cand_count++] = cand_rel_testdos3;
+
+    for (i = 0U; i < cand_count; ++i) {
+        find_result = _dos_findfirst(candidates[i], attributes, &entry);
         if (find_result == 0 && (entry.attrib & _A_SUBDIR) == 0) {
-            relative_path = candidates[index];
+            relative_path = candidates[i];
             break;
         }
     }
     if (relative_path == NULL) {
-        printf("VIRENDB\\KAVDOS.DAT nicht gefunden in einem der Pfade: "
-               "VIRENDB\\KAVDOS.DAT, ..\\VIRENDB\\KAVDOS.DAT, "
-               "..\\..\\VIRENDB\\KAVDOS.DAT (DOS-Fehler %d).\n",
+        kav_debug_log("DB_NOT_FOUND", find_result, NULL);
+        printf("KAVDOS.DAT/TESTDOS.DAT nicht gefunden (DOS-Fehler %d).\n",
                find_result);
         return -1;
     }
@@ -916,16 +1277,37 @@ static int load_default_database(void)
     database_in_xms = 0;
     database_in_ram = 0;
     if (xms_available) {
+        kav_debug_log("XMS_DETECT_OK", 1, default_database_path);
         if (load_database_to_xms(default_database_path) == 0) {
             database_in_xms = 1;
+        } else {
+            kav_debug_log("XMS_LOAD_FAIL", -1, default_database_path);
         }
+    } else {
+        kav_debug_log("XMS_DETECT_NONE", 0, default_database_path);
     }
     if (!database_in_xms) {
+        kav_debug_log("RAM_LOAD_BEGIN", 0, default_database_path);
         if (load_database_to_ram(default_database_path) == 0) {
             database_in_ram = 1;
+            kav_debug_log("RAM_LOAD_OK", 0, default_database_path);
+        } else {
+            kav_debug_log("RAM_LOAD_FAIL", -1, default_database_path);
         }
     }
-    return load_database_file(default_database_path);
+    {
+        int _ldb_result;
+        kav_debug_log("DB_PARSE_BEGIN", 0, default_database_path);
+        _ldb_result = load_database_file(default_database_path);
+        if (_ldb_result != 0) {
+            kav_debug_log("DB_LOAD_FAIL", _ldb_result, default_database_path);
+        } else {
+            kav_debug_log("DB_PARSE_OK", 0, default_database_path);
+            kav_debug_log("DB_LOAD_OK", 0, default_database_path);
+        }
+        kav_debug_log("MENU_ENTER", 0, default_database_path);
+        return _ldb_result;
+    }
 }
 
 static int scan_database_file_for_file(const char *file_name,
@@ -933,7 +1315,6 @@ static int scan_database_file_for_file(const char *file_name,
                                        KavDosScanState *state,
                                        unsigned long *file_findings)
 {
-    FILE *database;
     FILE *target;
     KavDosLineReader reader;
     char line[KAV_DOS_LINE_SIZE];
@@ -944,19 +1325,17 @@ static int scan_database_file_for_file(const char *file_name,
     int parsed;
     int found;
 
-    database = fopen(database_name, "rb");
-    if (database == NULL) {
-        printf("Signaturdatei nicht lesbar: %s (errno %d)\n",
-               database_name, errno);
-        return -1;
-    }
     target = fopen(file_name, "rb");
     if (target == NULL) {
         printf("Fehler beim Oeffnen: %s (errno %d)\n", file_name, errno);
-        fclose(database);
         return -1;
     }
-    init_database_reader(&reader, database);
+    if (init_database_reader(&reader, database_name) != 0) {
+        printf("Signaturdatei nicht lesbar: %s (errno %d)\n",
+               database_name, errno);
+        fclose(target);
+        return -1;
+    }
     line_number = 0;
     while ((line_result = read_database_line(&reader, line,
                                               sizeof(line))) > 0) {
@@ -965,8 +1344,8 @@ static int scan_database_file_for_file(const char *file_name,
             if (parse_date_comment(line, date) < 0) {
                 printf("%s:%lu: ungueltiges Datenbank-Datum\n",
                        database_name, line_number);
+                close_database_reader(&reader);
                 fclose(target);
-                fclose(database);
                 return -1;
             }
             continue;
@@ -975,8 +1354,8 @@ static int scan_database_file_for_file(const char *file_name,
         if (parsed < 0) {
             printf("%s:%lu: ungueltige Signaturzeile\n",
                    database_name, line_number);
+            close_database_reader(&reader);
             fclose(target);
-            fclose(database);
             return -1;
         }
         if (parsed == 0) {
@@ -984,44 +1363,40 @@ static int scan_database_file_for_file(const char *file_name,
         }
         found = file_has_signature(target, file_name, &signature);
         if (found == KAV_DOS_SCAN_CANCELLED) {
+            close_database_reader(&reader);
             fclose(target);
-            fclose(database);
             return KAV_DOS_SCAN_CANCELLED;
         }
         if (found < 0) {
+            close_database_reader(&reader);
             fclose(target);
-            fclose(database);
             return -1;
         }
         if (found > 0) {
             ++(*file_findings);
-            printf("FUND: %s  [%s]\n", signature.name, file_name);
+            strncpy(last_found_sig_name, signature.name,
+                    sizeof(last_found_sig_name) - 1);
+            last_found_sig_name[sizeof(last_found_sig_name) - 1] = '\0';
             record_dos_finding(state, file_name, signature.name);
         }
     }
+    close_database_reader(&reader);
     if (line_result == KAV_DOS_SCAN_CANCELLED) {
         fclose(target);
-        fclose(database);
         return KAV_DOS_SCAN_CANCELLED;
     }
     if (line_result < 0) {
-        if (ferror(database)) {
+        if (reader.source_type == 0 && reader.file != NULL && ferror(reader.file)) {
             printf("%s: Lesefehler in Signaturdatei.\n", database_name);
         } else {
             printf("%s: Signaturzeile ist zu lang.\n", database_name);
         }
         fclose(target);
-        fclose(database);
         return -1;
     }
     if (fclose(target) != 0) {
         printf("%s: Fehler beim Schliessen der Zieldatei (errno %d).\n",
                file_name, errno);
-    }
-    if (fclose(database) != 0) {
-        printf("%s: Fehler beim Schliessen der Signaturdatei.\n",
-               database_name);
-        return -1;
     }
     return 0;
 }
@@ -1044,6 +1419,7 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
     char search_pattern[KAV_DOS_PATH_SIZE];
     char child_path[KAV_DOS_PATH_SIZE];
     char entry_name[13];
+    char status_line[200];
     KavDosDirectoryFrame *frame;
     unsigned long file_findings;
     unsigned int attributes;
@@ -1052,7 +1428,8 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
     int result;
     int find_result;
     unsigned int percent;
-    unsigned long checked_plus_skipped;
+    char drive_letter;
+    char drive_err_msg[128];
 
     (void)total_sigs;
 
@@ -1080,6 +1457,13 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
         frame = &directory_stack[depth];
         if (frame->status == KAV_DOS_DIR_DONE) {
             if (depth == 0) {
+                percent = 100U;
+                kav_ui_update_progress(percent,
+                                       state->files_checked,
+                                       state->findings,
+                                       state->files_skipped,
+                                       NULL,
+                                       root_path);
                 return state->failed ? -1 : 0;
             }
             depth--;
@@ -1100,8 +1484,29 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
                 continue;
             }
             if (find_result != 0) {
-                printf("Verzeichnis kann nicht gelesen werden: %s "
-                       "(DOS-Fehler %d)\n", frame->path, find_result);
+                kav_debug_log("SCAN_DIR", find_result, frame->path);
+
+                drive_letter = 'C';
+                if (frame->path[0] != '\0' && frame->path[1] == ':') {
+                    drive_letter = frame->path[0];
+                }
+                if (drive_letter >= 'a' && drive_letter <= 'z') {
+                    drive_letter = (char)(drive_letter - 'a' + 'A');
+                }
+
+                if (drive_letter == 'A' || drive_letter == 'B') {
+                    sprintf(drive_err_msg, "Laufwerk %c: nicht bereit (keine Diskette eingelegt)", drive_letter);
+                } else {
+                    sprintf(drive_err_msg, "Laufwerk %c: nicht bereit oder Zugriff verweigert", drive_letter);
+                }
+
+                kav_debug_log("DRIVE_NOT_READY", find_result, drive_err_msg);
+                if (depth == 0) {
+                    kav_ui_show_result("FEHLER", drive_err_msg, "Taste druecken...");
+                } else {
+                    printf("%s\n", drive_err_msg);
+                }
+
                 state->failed = 1;
                 frame->status = KAV_DOS_DIR_DONE;
                 continue;
@@ -1115,6 +1520,7 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
         if (find_result == 18) {
             frame->status = KAV_DOS_DIR_DONE;
         } else if (find_result != 0) {
+            kav_debug_log("SCAN_DIR", find_result, frame->path);
             printf("Fehler beim Lesen des Verzeichnisses: %s "
                    "(DOS-Fehler %d)\n", frame->path, find_result);
             state->failed = 1;
@@ -1158,7 +1564,6 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
             increment_skipped(state);
             continue;
         }
-        printf("Pruefe: %s\n", child_path);
         result = scan_file(child_path, state, &file_findings);
         if (result == KAV_DOS_SCAN_CANCELLED) {
             state->cancelled = 1;
@@ -1166,6 +1571,7 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
         }
         add_file_findings(state, file_findings);
         if (result < 0) {
+            kav_debug_log("SCAN_FILE", result, child_path);
             state->failed = 1;
             increment_skipped(state);
             continue;
@@ -1175,23 +1581,33 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
         } else {
             state->failed = 1;
         }
-        printf("Dateien: %lu  Funde: %lu\n",
-               state->files_checked, state->findings);
 
-        /* Fortschrittsanzeige aktualisieren (keine Division durch Null) */
-        checked_plus_skipped = state->files_checked + state->files_skipped;
-        percent = checked_plus_skipped == 0UL
-            ? 0U
-            : (unsigned int)((state->files_checked * 100U) / checked_plus_skipped);
-        if (percent > 100U) {
-            percent = 100U;
+        /* Fortschrittsanzeige aktualisieren (waehrend des Scans nie sofort 100%) */
+        if (state->files_checked == 0UL) {
+            percent = 0U;
+        } else {
+            percent = (unsigned int)((state->files_checked * 95UL) / (state->files_checked + 20UL));
+            if (percent > 99U) {
+                percent = 99U;
+            }
         }
-        kav_ui_update_progress(percent,
-                               state->files_checked,
-                               state->findings,
-                               state->files_skipped,
-                               "Scanne...",
-                               child_path);
+        if (file_findings > 0) {
+            sprintf(status_line, "FUND: %s [%s]",
+                    last_found_sig_name, child_path);
+            kav_ui_update_progress(percent,
+                                   state->files_checked,
+                                   state->findings,
+                                   state->files_skipped,
+                                   status_line,
+                                   child_path);
+        } else {
+            kav_ui_update_progress(percent,
+                                   state->files_checked,
+                                   state->findings,
+                                   state->files_skipped,
+                                   NULL,
+                                   child_path);
+        }
     }
 }
 
@@ -1235,18 +1651,42 @@ int main(int argc, char **argv)
     unsigned int root_attributes;
     int load_result;
     KavDosScanState *state;
+    const char *last_backslash;
+    size_t dir_len;
+    FILE *log;
+
+    log = fopen("DEBUG.TXT", "w");
+    if (log != NULL) {
+        fclose(log);
+    }
 
     printf("KLUTECH ANTIVIR " KAV_VERSION "\n");
     xms_detect();
     install_int24();
+    kav_debug_log("START", xms_available ? 1 : 0, "XMS/INT24 init");
     printf("ESC bricht den Scan ab.\n");
+
+    /* Programmverzeichnis aus argv[0] extrahieren (bis zum letzten Backslash) */
+    program_dir[0] = '\0';
+    last_backslash = strrchr(argv[0], '\\');
+    if (last_backslash != NULL) {
+        dir_len = (size_t)(last_backslash - argv[0]);
+        if (dir_len >= sizeof(program_dir)) {
+            dir_len = sizeof(program_dir) - 1;
+        }
+        memcpy(program_dir, argv[0], dir_len);
+        program_dir[dir_len] = '\0';
+    }
 
     /* Datenbank sofort beim Programmstart laden (XMS mit RAM-Fallback) */
     signature_count = 0;
     signature_date[0] = '\0';
     file_date[0] = '\0';
-    if (load_default_database() != 0) {
-        printf("Hinweis: Signaturdatenbank konnte nicht geladen werden.\n");
+    if (load_default_database() == KAV_DOS_SCAN_CANCELLED) {
+        kav_debug_log("DB_LOAD", KAV_DOS_SCAN_CANCELLED, default_database_path);
+        restore_int24();
+        cleanup_database_memory();
+        return 2;
     }
     if (signature_date[0] == '\0') {
         keep_latest_date(signature_date, file_date);
@@ -1254,25 +1694,19 @@ int main(int argc, char **argv)
     printf("Virendatenbank: %s (%lu Signaturen, Speicher: %s)\n",
            signature_date[0] == '\0' ? "unbekannt" : signature_date,
            signature_count,
-           database_in_xms ? "XMS" : "konventioneller RAM");
+           database_in_xms ? "[XMS]" : "[RAM]");
+    kav_debug_log("DB_INFO", 0, default_database_path);
 
     if (argc == 1) {
         kav_ui_set_database_line(default_database_path, database_in_xms,
                                  signature_count);
-        restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        kav_debug_log("MENU_START", 0, default_database_path);
         return run_interactive_menu();
     }
     if (argc < 2 || argc > 3) {
         printf("Aufruf: KAVDOS <Verzeichnis> [Signaturdatei.dat]\n");
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 1;
     }
     if (_fullpath(root_path, argv[1], sizeof(root_path)) == NULL ||
@@ -1280,20 +1714,14 @@ int main(int argc, char **argv)
          _fullpath(database_path, argv[2], sizeof(database_path)) == NULL)) {
         printf("Ungueltiger oder zu langer Pfad.\n");
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 1;
     }
     if (_dos_getfileattr(root_path, &root_attributes) != 0 ||
         (root_attributes & _A_SUBDIR) == 0) {
         printf("Scanpfad ist kein lesbares Verzeichnis: %s\n", root_path);
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 1;
     }
     signature_count = 0;
@@ -1307,27 +1735,18 @@ int main(int argc, char **argv)
     if (load_result == KAV_DOS_SCAN_CANCELLED) {
         printf("\nDatenbankpruefung abgebrochen.\n");
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 2;
     }
     if (load_result != 0) {
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 1;
     }
     if (signature_count == 0) {
         printf("Signaturdatei enthaelt keine Signaturen.\n");
         restore_int24();
-        if (ram_db_buf != NULL) {
-            free(ram_db_buf);
-            ram_db_buf = NULL;
-        }
+        cleanup_database_memory();
         return 1;
     }
     if (signature_date[0] == '\0') {
@@ -1336,7 +1755,7 @@ int main(int argc, char **argv)
     printf("Virendatenbank: %s (%lu Signaturen, Speicher: %s)\n",
            signature_date[0] == '\0' ? "unbekannt" : signature_date,
            signature_count,
-           database_in_xms ? "XMS" : "konventioneller RAM");
+           database_in_xms ? "[XMS]" : "[RAM]");
 
     state = &scan_state;
     memset(state, 0, sizeof(*state));
@@ -1347,10 +1766,7 @@ int main(int argc, char **argv)
     print_scan_report(state);
 
     restore_int24();
-    if (ram_db_buf != NULL) {
-        free(ram_db_buf);
-        ram_db_buf = NULL;
-    }
+    cleanup_database_memory();
 
     if (state->cancelled) {
         return 2;
