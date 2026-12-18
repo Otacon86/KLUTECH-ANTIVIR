@@ -28,8 +28,8 @@
 - Funktionen, die erst ab **Windows 2000** existieren (z. B. `GetFileSizeEx` oder neuere APIs), dürfen nicht statisch gelinkt werden. Lade sie bei Bedarf dynamisch über `GetModuleHandleA` + `GetProcAddress` mit Fallback für Win9x.
 - Behandle Zugriffsverweigerungen (`ERROR_ACCESS_DENIED`, z. B. bei `System Volume Information` unter Windows 2000/NTFS) sauber, sodass der Verzeichnis-Scan nicht abbricht, sondern die Datei/den Ordner überspringt und weiterläuft.
 
-## 5. Python-Tools (`tools/`)
-- Halte Skripte in `tools/` kompatibel ab **Python 3.8** und nutze ausschließlich die Python-Standardbibliothek (keine externen `pip`-Pakete voraussetzen).
+## 5. Python-Tools (`scripts/`)
+- Halte Skripte in `scripts/` kompatibel ab **Python 3.8** und nutze ausschließlich die Python-Standardbibliothek (keine externen `pip`-Pakete voraussetzen).
 - Lade niemals automatisch Daten aus dem Internet (Offline-Prinzip für `update_db.bat` und alle Konverter).
 
 ## 6. Terminal & Shell (PowerShell)

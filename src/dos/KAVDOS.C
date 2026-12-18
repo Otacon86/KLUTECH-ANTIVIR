@@ -20,11 +20,12 @@ static unsigned long xms_db_size;
 static void __far *xms_db_ptr;
 static void (__far *xms_entry)(void) = NULL;
 
-/* Vorwaertsdeklaration fuer Debug-Log (wird spaeter definiert) */
+/* Vorwaertsdeklaration fuer Debug-Log */
 static void kav_debug_log(const char *tag, int code, const char *detail);
 
 /* INT 24h Critical-Error-Handler */
 static int (__interrupt __far *old_int24)(void);
+static volatile int int24_triggered = 0;
 
 /* RAM-Fallback fuer Datenbank (wenn XMS nicht verfuegbar) */
 static unsigned char *ram_db_buf = NULL;
@@ -42,7 +43,6 @@ static int xms_detect(void)
     xms_off = 0;
     xms_entry = NULL;
 
-    /* 1. XMS-Treiberinstallation pruefen (INT 2Fh, AX=4300h -> AL=80h) */
     memset(&regs, 0, sizeof(regs));
     segread(&sregs);
     regs.x.ax = 0x4300;
@@ -51,7 +51,6 @@ static int xms_detect(void)
         return 0;
     }
 
-    /* 2. XMS-Einsprungadresse abfragen (INT 2Fh, AX=4310h -> ES:BX) */
     memset(&regs, 0, sizeof(regs));
     segread(&sregs);
     regs.x.ax = 0x4310;
@@ -81,7 +80,6 @@ static unsigned long xms_alloc(unsigned long kb)
     fn = xms_entry;
     req_kb = (unsigned short)kb;
 
-    /* XMS 09h: Allocate EMB (DX = KB -> AX = 1 bei Erfolg, DX = Handle) */
     __asm {
         push    bx
         push    cx
@@ -123,7 +121,6 @@ static int xms_lock(unsigned long handle, void __far **ptr)
     fn = xms_entry;
     xms_handle = (unsigned short)handle;
 
-    /* XMS 0Ch: Lock EMB (DX = Handle -> AX = 1, DX:BX = lineare Adresse) */
     __asm {
         push    bx
         push    cx
@@ -167,7 +164,6 @@ static void xms_unlock(unsigned long handle)
     fn = xms_entry;
     xms_handle = (unsigned short)handle;
 
-    /* XMS 0Dh: Unlock EMB (DX = Handle -> AX = 1 bei Erfolg) */
     __asm {
         push    bx
         push    cx
@@ -203,7 +199,6 @@ static void xms_free(unsigned long handle)
     fn = xms_entry;
     xms_handle = (unsigned short)handle;
 
-    /* XMS 0Ah: Free EMB (DX = Handle -> AX = 1 bei Erfolg) */
     __asm {
         push    bx
         push    cx
@@ -262,7 +257,6 @@ static int xms_move_to(void __far *dest, unsigned long dest_handle,
     move_seg = FP_SEG(&move);
     move_off = FP_OFF(&move);
 
-    /* XMS 0Bh: Move EMB (DS:SI -> XMSMoveStruct -> AX = 1 bei Erfolg) */
     __asm {
         push    bx
         push    cx
@@ -288,7 +282,7 @@ static int xms_move_to(void __far *dest, unsigned long dest_handle,
 
 static int __interrupt __far int24_handler(void)
 {
-    /* AL = 3 = "Fail" (Abbruch/Fehler melden, kein Retry/Ignore) */
+    int24_triggered = 1;
     __asm {
         mov     al, 3
     }
@@ -336,6 +330,7 @@ static void kav_debug_log(const char *tag, int code, const char *detail)
                 tag != NULL ? tag : "",
                 code,
                 detail != NULL ? detail : "");
+        fflush(log);
         fclose(log);
     }
 }
@@ -555,18 +550,22 @@ static int run_interactive_menu(void)
         choice = show_main_menu();
         switch (choice) {
             case '1':
+                kav_debug_log("MENU_CHOICE", 1, "A:\\");
                 scan_path_interactive("A:\\");
                 kav_ui_menu_refresh();
                 break;
             case '2':
+                kav_debug_log("MENU_CHOICE", 2, "B:\\");
                 scan_path_interactive("B:\\");
                 kav_ui_menu_refresh();
                 break;
             case '3':
+                kav_debug_log("MENU_CHOICE", 3, "C:\\");
                 scan_path_interactive("C:\\");
                 kav_ui_menu_refresh();
                 break;
             case '4':
+                kav_debug_log("MENU_CHOICE", 4, "MANUAL");
                 if (kav_ui_prompt_path(path_buf, sizeof(path_buf))) {
                     scan_path_interactive(path_buf);
                 }
@@ -586,15 +585,14 @@ static int run_interactive_menu(void)
         }
     }
 }
+
 void scan_drive(const char *drive)
 {
-    /* Veraltet, durch scan_path_interactive ersetzt */
     (void)drive;
 }
 
 void scan_manual_path(const char *path)
 {
-    /* Veraltet, durch scan_path_interactive ersetzt */
     (void)path;
 }
 
@@ -605,10 +603,178 @@ static void print_scan_report(const KavDosScanState *state);
 static int scan_directory(const char *root_path, KavDosScanState *state,
                           unsigned long total_sigs);
 
+static int bios_floppy_check(unsigned char drive_dl, const char *detail)
+{
+    union REGS regs;
+    struct SREGS sregs;
+    static unsigned char sector_buf[512];
+    char log_msg[160];
+    int retry;
+    int read_ok;
+
+    /* BIOS Disk Reset (INT 13h, AH=00h) */
+    memset(&regs, 0, sizeof(regs));
+    regs.h.ah = 0x00;
+    regs.h.dl = drive_dl;
+    sprintf(log_msg, "%s AH=00 DL=%02X", detail, (int)drive_dl);
+    kav_debug_log("BIOS_RESET_BEGIN", 0x00, log_msg);
+    int86(0x13, &regs, &regs);
+    sprintf(log_msg, "%s AH=%02X AL=%02X CF=%u", detail,
+            (int)regs.h.ah, (int)regs.h.al, (unsigned int)regs.x.cflag);
+    kav_debug_log("BIOS_RESET_END", (int)regs.h.ah, log_msg);
+
+    /* BIOS Disk Status (INT 13h, AH=01h) */
+    memset(&regs, 0, sizeof(regs));
+    regs.h.ah = 0x01;
+    regs.h.dl = drive_dl;
+    sprintf(log_msg, "%s AH=01 DL=%02X", detail, (int)drive_dl);
+    kav_debug_log("BIOS_STATUS_BEGIN", 0x01, log_msg);
+    int86(0x13, &regs, &regs);
+    sprintf(log_msg, "%s AH=%02X AL=%02X CF=%u", detail,
+            (int)regs.h.ah, (int)regs.h.al, (unsigned int)regs.x.cflag);
+    kav_debug_log("BIOS_STATUS_END", (int)regs.h.ah, log_msg);
+
+    if (regs.h.ah != 0x00) {
+        return 0;
+    }
+
+    /* BIOS Disk Read Sectors (INT 13h, AH=02h) mit kurzem Retry bei 06h (Media Change) */
+    read_ok = 0;
+    for (retry = 0; retry < 3; ++retry) {
+        memset(&regs, 0, sizeof(regs));
+        memset(&sregs, 0, sizeof(sregs));
+        regs.h.ah = 0x02;
+        regs.h.al = 0x01;
+        regs.h.ch = 0x00;
+        regs.h.cl = 0x01;
+        regs.h.dh = 0x00;
+        regs.h.dl = drive_dl;
+        regs.x.bx = FP_OFF(sector_buf);
+        sregs.es = FP_SEG(sector_buf);
+        sprintf(log_msg, "%s AH=02 AL=01 CH=00 CL=01 DH=00 DL=%02X ES:BX=%04X:%04X",
+                detail, (int)drive_dl,
+                (unsigned int)FP_SEG(sector_buf),
+                (unsigned int)FP_OFF(sector_buf));
+        kav_debug_log("READ_SECTOR_BEGIN", 0x02, log_msg);
+        int86x(0x13, &regs, &regs, &sregs);
+        sprintf(log_msg, "%s AH=%02X AL=%02X CF=%u", detail,
+                (int)regs.h.ah, (int)regs.h.al, (unsigned int)regs.x.cflag);
+        kav_debug_log("READ_SECTOR_END", (int)regs.h.ah, log_msg);
+
+        if (regs.h.ah == 0x00) {
+            read_ok = 1;
+            break;
+        }
+        if (regs.h.ah == 0x06) {
+            /* Media Change: kurzer Reset und Wiederholung */
+            memset(&regs, 0, sizeof(regs));
+            regs.h.ah = 0x00;
+            regs.h.dl = drive_dl;
+            sprintf(log_msg, "%s AH=00 (media change retry) DL=%02X", detail,
+                    (int)drive_dl);
+            kav_debug_log("BIOS_RESET_BEGIN", 0x00, log_msg);
+            int86(0x13, &regs, &regs);
+            sprintf(log_msg, "%s AH=%02X AL=%02X CF=%u", detail,
+                    (int)regs.h.ah, (int)regs.h.al, (unsigned int)regs.x.cflag);
+            kav_debug_log("BIOS_RESET_END", (int)regs.h.ah, log_msg);
+            continue;
+        }
+        /* Andere Fehler: sofort abbrechen */
+        break;
+    }
+
+    if (!read_ok) {
+        return 0;
+    }
+    return 1;
+}
+
+static int check_drive_ready(const char *path)
+{
+    struct find_t entry;
+    unsigned int attributes;
+    int result;
+    char test_path[KAV_DOS_PATH_SIZE];
+    char drive_letter;
+    unsigned char bios_dl;
+    union REGS regs;
+
+    drive_letter = 'C';
+    if (path != NULL && path[0] != '\0' && path[1] == ':') {
+        drive_letter = path[0];
+        if (drive_letter >= 'a' && drive_letter <= 'z') {
+            drive_letter = (char)(drive_letter - 'a' + 'A');
+        }
+    }
+
+    if (drive_letter != 'A' && drive_letter != 'B') {
+        return 1;
+    }
+
+    test_path[0] = drive_letter;
+    test_path[1] = ':';
+    test_path[2] = '\\';
+    test_path[3] = '*';
+    test_path[4] = '.';
+    test_path[5] = '*';
+    test_path[6] = '\0';
+
+    kav_debug_log("DRIVE_CHECK_BEGIN", (int)drive_letter, test_path);
+
+    /* BIOS-Equipment-Word (INT 11h): Bit 0 = Diskettenlaufwerk(e) vorhanden */
+    memset(&regs, 0, sizeof(regs));
+    int86(0x11, &regs, &regs);
+    if ((regs.x.ax & 0x0001U) == 0U) {
+        kav_debug_log("BIOS_NO_FLOPPY", (int)regs.x.ax, test_path);
+        return 0;
+    }
+
+    bios_dl = (drive_letter == 'A') ? 0x00U : 0x01U;
+    if (!bios_floppy_check(bios_dl, test_path)) {
+        kav_debug_log("BIOS_FLOPPY_NOT_READY", (int)bios_dl, test_path);
+        return 0;
+    }
+
+    int24_triggered = 0;
+    attributes = _A_NORMAL | _A_RDONLY | _A_HIDDEN | _A_SYSTEM |
+        _A_ARCH | _A_SUBDIR;
+    {
+        char log_msg[80];
+        sprintf(log_msg, "%s", test_path);
+        kav_debug_log("DOS_FINDFIRST_BEGIN", 0, log_msg);
+    }
+    result = _dos_findfirst(test_path, attributes, &entry);
+    {
+        char log_msg[80];
+        sprintf(log_msg, "%s", test_path);
+        kav_debug_log("DOS_FINDFIRST_END", result, log_msg);
+    }
+
+    if (int24_triggered) {
+        kav_debug_log("INT24_DRIVE_NOT_READY", result, test_path);
+        return 0;
+    }
+    if (result == 0) {
+        kav_debug_log("DRIVE_READY", 0, test_path);
+        return 1;
+    }
+    if (result == 2) {
+        kav_debug_log("DRIVE_READY_EMPTY", 2, test_path);
+        return 1;
+    }
+    kav_debug_log("DRIVE_NOT_READY", result, test_path);
+    return 0;
+}
+
 static void scan_path_interactive(const char *path)
 {
     int load_result;
     char root_path[KAV_DOS_PATH_SIZE];
+    char drive_letter;
+    char drive_letter_str[4];
+    int drive_ready;
+    int user_confirmed;
+    char err_msg[128];
 
     if (_fullpath(root_path, path, sizeof(root_path)) == NULL) {
         kav_ui_show_result("FEHLER", "Ungueltiger Pfad.", "Taste druecken...");
@@ -638,17 +804,44 @@ static void scan_path_interactive(const char *path)
                                  database_in_xms ? 1 : 0,
                                  signature_count);
     } else {
-        load_result = 0;
         kav_ui_update_progress(0, 0, 0, 0, "Datenbank bereits geladen.", root_path);
         kav_ui_set_database_line(default_database_path,
                                  database_in_xms ? 1 : 0,
                                  signature_count);
     }
 
-    memset(&scan_state, 0, sizeof(scan_state));
-    kav_ui_update_progress(0, 0, 0, 0, "Suche...", root_path);
+    drive_letter = 'C';
+    if (path != NULL && path[0] != '\0' && path[1] == ':') {
+        drive_letter = path[0];
+        if (drive_letter >= 'a' && drive_letter <= 'z') {
+            drive_letter = (char)(drive_letter - 'a' + 'A');
+        }
+    }
 
+    drive_ready = check_drive_ready(path);
+    if (!drive_ready) {
+        sprintf(err_msg, "Laufwerk %c: nicht bereit (keine Diskette eingelegt)",
+                drive_letter);
+        kav_debug_log("DRIVE_NOT_READY_BEFORE_SCAN", -1, err_msg);
+        kav_ui_show_result("FEHLER", err_msg, "Taste druecken...");
+        return;
+    }
+
+    drive_letter_str[0] = drive_letter;
+    drive_letter_str[1] = ':';
+    drive_letter_str[2] = '\0';
+
+    user_confirmed = kav_ui_confirm_scan(drive_letter_str);
+    if (!user_confirmed) {
+        kav_debug_log("SCAN_CONFIRM_CANCEL", (int)drive_letter, root_path);
+        return;
+    }
+
+    kav_debug_log("DRIVE_READY_BEFORE_SCAN", 1, root_path);
+
+    memset(&scan_state, 0, sizeof(scan_state));
     kav_ui_open_scan_window();
+    kav_ui_update_progress(0, 0, 0, 0, "Scan laeuft... (ESC = Abbruch)", root_path);
     scan_directory(root_path, &scan_state, signature_count);
 
     play_scan_complete_sound();
@@ -667,7 +860,6 @@ static void scan_path_interactive(const char *path)
         kav_ui_show_result("SCAN ABGESCHLOSSEN", line1, line2);
     }
 }
-
 
 #define KAV_DOS_SCAN_CANCELLED (-2)
 #define KAV_DOS_DIR_UNOPENED 0
@@ -824,8 +1016,7 @@ static int next_database_character(KavDosLineReader *reader)
         reader->db_offset += (unsigned long)count;
         reader->available = (unsigned int)count;
         return database_buffer[reader->position++];
-    }
-    else if (reader->source_type == 2) {
+    } else if (reader->source_type == 2) {
         if (xms_db_handle == 0UL || reader->db_offset >= xms_db_size) {
             reader->eof = 1;
             return -1;
@@ -849,8 +1040,7 @@ static int next_database_character(KavDosLineReader *reader)
         reader->db_offset += (unsigned long)count;
         reader->available = (unsigned int)count;
         return database_buffer[reader->position++];
-    }
-    else {
+    } else {
         if (reader->file == NULL) {
             reader->eof = 1;
             return -1;
@@ -1181,7 +1371,6 @@ static int load_default_database(void)
     find_result = 0;
     cand_count = 0U;
 
-    /* 1. Verzeichnis aus argv[0] */
     if (program_dir[0] != '\0') {
         if (append_path(cand_prog_kavdos, sizeof(cand_prog_kavdos),
                         program_dir, "KAVDOS.DAT")) {
@@ -1193,61 +1382,15 @@ static int load_default_database(void)
         }
     }
 
-    /* 2. Aktuelles Laufwerk:\VIRENDB\KAVDOS.DAT / TESTDOS.DAT */
     _dos_getdrive(&drive_num);
     if (drive_num >= 1 && drive_num <= 26) {
         drive_letter = (char)('A' + drive_num - 1);
-        cand_drive_kavdos[0] = drive_letter;
-        cand_drive_kavdos[1] = ':';
-        cand_drive_kavdos[2] = '\\';
-        cand_drive_kavdos[3] = 'V';
-        cand_drive_kavdos[4] = 'I';
-        cand_drive_kavdos[5] = 'R';
-        cand_drive_kavdos[6] = 'E';
-        cand_drive_kavdos[7] = 'N';
-        cand_drive_kavdos[8] = 'D';
-        cand_drive_kavdos[9] = 'B';
-        cand_drive_kavdos[10] = '\\';
-        cand_drive_kavdos[11] = 'K';
-        cand_drive_kavdos[12] = 'A';
-        cand_drive_kavdos[13] = 'V';
-        cand_drive_kavdos[14] = 'D';
-        cand_drive_kavdos[15] = 'O';
-        cand_drive_kavdos[16] = 'S';
-        cand_drive_kavdos[17] = '.';
-        cand_drive_kavdos[18] = 'D';
-        cand_drive_kavdos[19] = 'A';
-        cand_drive_kavdos[20] = 'T';
-        cand_drive_kavdos[21] = '\0';
+        sprintf(cand_drive_kavdos, "%c:\\VIRENDB\\KAVDOS.DAT", drive_letter);
         candidates[cand_count++] = cand_drive_kavdos;
-
-        cand_drive_testdos[0] = drive_letter;
-        cand_drive_testdos[1] = ':';
-        cand_drive_testdos[2] = '\\';
-        cand_drive_testdos[3] = 'V';
-        cand_drive_testdos[4] = 'I';
-        cand_drive_testdos[5] = 'R';
-        cand_drive_testdos[6] = 'E';
-        cand_drive_testdos[7] = 'N';
-        cand_drive_testdos[8] = 'D';
-        cand_drive_testdos[9] = 'B';
-        cand_drive_testdos[10] = '\\';
-        cand_drive_testdos[11] = 'T';
-        cand_drive_testdos[12] = 'E';
-        cand_drive_testdos[13] = 'S';
-        cand_drive_testdos[14] = 'T';
-        cand_drive_testdos[15] = 'D';
-        cand_drive_testdos[16] = 'O';
-        cand_drive_testdos[17] = 'S';
-        cand_drive_testdos[18] = '.';
-        cand_drive_testdos[19] = 'D';
-        cand_drive_testdos[20] = 'A';
-        cand_drive_testdos[21] = 'T';
-        cand_drive_testdos[22] = '\0';
+        sprintf(cand_drive_testdos, "%c:\\VIRENDB\\TESTDOS.DAT", drive_letter);
         candidates[cand_count++] = cand_drive_testdos;
     }
 
-    /* 3. Statische relative Pfade (KAVDOS.DAT und TESTDOS.DAT) */
     candidates[cand_count++] = cand_rel_kavdos1;
     candidates[cand_count++] = cand_rel_kavdos2;
     candidates[cand_count++] = cand_rel_kavdos3;
@@ -1477,8 +1620,12 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
                 frame->status = KAV_DOS_DIR_DONE;
                 continue;
             }
+            int24_triggered = 0;
             find_result = _dos_findfirst(search_pattern, attributes,
                                          &frame->entry);
+            if (int24_triggered) {
+                find_result = -24;
+            }
             if (find_result == 2) {
                 frame->status = KAV_DOS_DIR_DONE;
                 continue;
@@ -1495,9 +1642,13 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
                 }
 
                 if (drive_letter == 'A' || drive_letter == 'B') {
-                    sprintf(drive_err_msg, "Laufwerk %c: nicht bereit (keine Diskette eingelegt)", drive_letter);
+                    sprintf(drive_err_msg,
+                            "Laufwerk %c: nicht bereit (keine Diskette eingelegt)",
+                            drive_letter);
                 } else {
-                    sprintf(drive_err_msg, "Laufwerk %c: nicht bereit oder Zugriff verweigert", drive_letter);
+                    sprintf(drive_err_msg,
+                            "Laufwerk %c: nicht bereit oder Zugriff verweigert",
+                            drive_letter);
                 }
 
                 kav_debug_log("DRIVE_NOT_READY", find_result, drive_err_msg);
@@ -1582,18 +1733,23 @@ static int scan_directory(const char *root_path, KavDosScanState *state,
             state->failed = 1;
         }
 
-        /* Fortschrittsanzeige aktualisieren (waehrend des Scans nie sofort 100%) */
         if (state->files_checked == 0UL) {
             percent = 0U;
         } else {
-            percent = (unsigned int)((state->files_checked * 95UL) / (state->files_checked + 20UL));
+            percent = (unsigned int)((state->files_checked * 95UL) /
+                                   (state->files_checked + 20UL));
             if (percent > 99U) {
                 percent = 99U;
             }
         }
-        if (file_findings > 0) {
-            sprintf(status_line, "FUND: %s [%s]",
-                    last_found_sig_name, child_path);
+        if (file_findings > 0 || state->files_checked == 1UL ||
+            state->files_checked % 10U == 0U) {
+            if (file_findings > 0) {
+                sprintf(status_line, "FUND: %s [%s]",
+                        last_found_sig_name, child_path);
+            } else {
+                sprintf(status_line, "Scan laeuft... (ESC = Abbruch)");
+            }
             kav_ui_update_progress(percent,
                                    state->files_checked,
                                    state->findings,
@@ -1666,7 +1822,6 @@ int main(int argc, char **argv)
     kav_debug_log("START", xms_available ? 1 : 0, "XMS/INT24 init");
     printf("ESC bricht den Scan ab.\n");
 
-    /* Programmverzeichnis aus argv[0] extrahieren (bis zum letzten Backslash) */
     program_dir[0] = '\0';
     last_backslash = strrchr(argv[0], '\\');
     if (last_backslash != NULL) {
@@ -1678,7 +1833,6 @@ int main(int argc, char **argv)
         program_dir[dir_len] = '\0';
     }
 
-    /* Datenbank sofort beim Programmstart laden (XMS mit RAM-Fallback) */
     signature_count = 0;
     signature_date[0] = '\0';
     file_date[0] = '\0';
@@ -1773,4 +1927,3 @@ int main(int argc, char **argv)
     }
     return state->failed ? 1 : 0;
 }
-

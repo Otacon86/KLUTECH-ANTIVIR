@@ -20,3 +20,6 @@ clamav/
 virendb/
 *.hdb
 *.HDB
+
+# Release output
+Releases/

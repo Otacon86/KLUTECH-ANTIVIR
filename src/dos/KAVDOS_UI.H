@@ -35,5 +35,7 @@ void kav_ui_set_database_line(const char *db_path, int in_xms,
 void scan_drive(const char *drive);
 void scan_manual_path(const char *path);
 
-#endif /* KAVDOS_UI_H */
+/* Bestaetigungsabfrage vor Scan-Start: Liefert 1 bei J/Enter, 0 bei N/ESC */
+int kav_ui_confirm_scan(const char *drive_letter_str);
 
+#endif /* KAVDOS_UI_H */

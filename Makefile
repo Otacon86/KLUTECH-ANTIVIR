@@ -39,9 +39,9 @@ W2K_AUTO_DEPENDENCIES = SRC\W2K\KAVW2KA.C $(COMMON_DEPENDENCIES)
 
 all: $(DOS_OUT) $(WIN9X_OUT) $(WIN9X_AUTO_OUT) $(W2K_OUT) $(W2K_AUTO_OUT)
 
-RES\KAVWIN.ICO RES\KAVAUTO.ICO: tools\make_icons.py
+RES\KAVWIN.ICO RES\KAVAUTO.ICO: scripts\make_icons.py
 	@if not exist RES mkdir RES
-	$(PYTHON) tools\make_icons.py
+	$(PYTHON) scripts\make_icons.py
 
 $(WIN9X_RES): KAVWIN.RC RES\KAVWIN.ICO SRC\COMMON\KAVRES.H
 	@if not exist OBJ\WIN9X mkdir OBJ\WIN9X

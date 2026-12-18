@@ -105,12 +105,12 @@ echo Python 3.8 oder neuer wurde nicht gefunden.
 goto failed
 
 :use_python
-python "tools\update_db.py"
+python "scripts\update_db.py"
 if errorlevel 1 goto generator_failed
 goto verify_generated
 
 :use_py
-py -3 "tools\update_db.py"
+py -3 "scripts\update_db.py"
 if errorlevel 1 goto generator_failed
 
 :verify_generated

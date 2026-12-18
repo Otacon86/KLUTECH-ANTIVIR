@@ -154,24 +154,24 @@ static void bios_set_cursor_shape(unsigned short shape)
     regs.x.cx = shape;
     int86(0x10, &regs, &regs);
 }
-/* KAVDOS_UI_PART2_MARKER */
+
 void kav_ui_init_screen(void)
 {
     char title[80];
     int title_len;
     int title_col;
+    const char *menu_title;
+    int menu_title_len;
+    int menu_title_col;
 
-    /* Gesamten 80x25 Bildschirm blau loeschen und grauen Rahmen zeichnen */
     vram_fill_rect(0, 0, KAV_UI_ROWS - 1, KAV_UI_COLS - 1, ' ', KAV_ATTR_BG);
     vram_draw_double_box(0, 0, KAV_UI_ROWS - 1, KAV_UI_COLS - 1, KAV_ATTR_FRAME);
 
-    /* Graue vertikale Randstreifen links und rechts neben den Boxen (Spalte 1 und 78) */
     vram_fill_rect(0, 1, KAV_UI_ROWS - 1, 1, ' ', KAV_ATTR_FRAME);
     vram_fill_rect(0, KAV_UI_COLS - 2, KAV_UI_ROWS - 1, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
 
-    /* Graue Kopfzeile */
     vram_fill_rect(1, 1, 1, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
-    sprintf(title, "KLUTECH ANTIVIR %s - MS-DOS Virenscanner", KAV_VERSION);
+    sprintf(title, "KLUTECH ANTIVIR %s - DOS Virenscanner", KAV_VERSION);
     title_len = (int)strlen(title);
     title_col = 1 + (78 - title_len) / 2;
     if (title_col < 1) {
@@ -179,31 +179,36 @@ void kav_ui_init_screen(void)
     }
     vram_write_text(1, title_col, 78 - title_col, title, KAV_ATTR_FRAME);
 
-    /* Trennlinie unter Kopfzeile */
     vram_put_char(2, 0, KAV_CH_ML, KAV_ATTR_FRAME);
     vram_put_char(2, KAV_UI_COLS - 1, KAV_CH_MR, KAV_ATTR_FRAME);
     vram_fill_rect(2, 1, 2, KAV_UI_COLS - 2, KAV_CH_H, KAV_ATTR_FRAME);
 
-    /* Menue-Rahmen (grau auf blau) */
     vram_draw_single_box(3, 2, 12, 77, KAV_ATTR_FRAME);
-    vram_write_text(3, 4, 20, " Hauptmenue ", KAV_ATTR_FRAME);
-    vram_write_text(4, 4, 70,
-                    "Bitte Scan-Option waehlen:", KAV_ATTR_HINT);
-    vram_write_text(5, 4, 70,
-                    "[1] Laufwerk A: scannen", KAV_ATTR_TEXT);
-    vram_write_text(6, 4, 70,
-                    "[2] Laufwerk B: scannen", KAV_ATTR_TEXT);
-    vram_write_text(7, 4, 70,
-                    "[3] Laufwerk C:\\ scannen", KAV_ATTR_TEXT);
-    vram_write_text(8, 4, 70,
-                    "[4] Manueller Pfad / Suchmuster", KAV_ATTR_TEXT);
-    vram_write_text(9, 8, 66,
-                    "(Beispiele: D:\\*.*, D:\\TOOLS\\*.*, C:\\TEMP\\*.EXE)",
-                    KAV_ATTR_BG);
-    vram_write_text(10, 4, 70,
-                    "[0] Beenden (zurueck zu MS-DOS)", KAV_ATTR_TEXT);
+    menu_title = " Hauptmenue ";
+    menu_title_len = (int)strlen(menu_title);
+    menu_title_col = 2 + (76 - menu_title_len) / 2;
+    if (menu_title_col < 3) {
+        menu_title_col = 3;
+    }
+    vram_write_text(3, menu_title_col, 77 - menu_title_col,
+                    menu_title, KAV_ATTR_FRAME);
+    vram_write_padded(4, 4, 71,
+                      "Bitte Scan-Option waehlen:", KAV_ATTR_HINT);
+    vram_write_padded(5, 4, 71,
+                      "[1] Laufwerk A: scannen", KAV_ATTR_TEXT);
+    vram_write_padded(6, 4, 71,
+                      "[2] Laufwerk B: scannen", KAV_ATTR_TEXT);
+    vram_write_padded(7, 4, 71,
+                      "[3] Laufwerk C:\\ scannen", KAV_ATTR_TEXT);
+    vram_write_padded(8, 4, 71,
+                      "[4] Manueller Pfad / Suchmuster", KAV_ATTR_TEXT);
+    vram_write_padded(9, 4, 71,
+                      "    (Beispiele: D:\\*.*, D:\\TOOLS\\*.*, C:\\TEMP\\*.EXE)",
+                      KAV_ATTR_BG);
+    vram_write_padded(10, 4, 71,
+                      "[0] Beenden (zurueck zu MS-DOS)", KAV_ATTR_TEXT);
+    vram_write_padded(11, 4, 71, "", KAV_ATTR_BG);
 
-    /* Fusszeile in Grau (max. 78 Zeichen, kein Zeilenumbruch) */
     vram_fill_rect(23, 1, 23, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
 
     bios_set_cursor_shape(0x2000U);
@@ -212,8 +217,19 @@ void kav_ui_init_screen(void)
 
 void kav_ui_open_scan_window(void)
 {
+    const char *scan_title;
+    int scan_title_len;
+    int scan_title_col;
+
     vram_draw_single_box(13, 2, 22, 77, KAV_ATTR_FRAME);
-    vram_write_text(13, 4, 20, " Virenpruefung ", KAV_ATTR_FRAME);
+    scan_title = " Virenpruefung ";
+    scan_title_len = (int)strlen(scan_title);
+    scan_title_col = 2 + (76 - scan_title_len) / 2;
+    if (scan_title_col < 3) {
+        scan_title_col = 3;
+    }
+    vram_write_text(13, scan_title_col, 77 - scan_title_col,
+                    scan_title, KAV_ATTR_FRAME);
     kav_ui_update_progress(0U, 0UL, 0UL, 0UL, "Bereit.", "");
 }
 
@@ -239,6 +255,7 @@ void kav_ui_menu_refresh(void)
 {
     menu_screen_ready = 0;
 }
+
 void kav_ui_update_progress(unsigned int percent,
                             unsigned long checked,
                             unsigned long findings,
@@ -256,13 +273,12 @@ void kav_ui_update_progress(unsigned int percent,
         percent = 100U;
     }
     (void)skipped;
+    (void)findings;
 
-    /* "Pruefe: <Datei>" direkt ueber der Prozentleiste */
     vram_write_text(14, 4, 8, "Pruefe: ", KAV_ATTR_HINT);
     vram_write_padded(14, 12, 64,
                       current_item != NULL ? current_item : "", KAV_ATTR_TEXT);
 
-    /* Prozent-Leiste (0..100%) mit 50 Segmenten */
     vram_write_text(15, 4, 13, "Fortschritt:", KAV_ATTR_TEXT);
     vram_put_char(15, 17, '[', KAV_ATTR_TEXT);
     filled = (percent * 50U) / 100U;
@@ -277,14 +293,12 @@ void kav_ui_update_progress(unsigned int percent,
     sprintf(pct_text, "%3u%%", percent);
     vram_write_padded(15, 70, 5, pct_text, KAV_ATTR_HINT);
 
-    /* Zaehler fuer Geprueft und Prozent */
     sprintf(line,
             "Geprueft: %-8lu   Prozent: %3u%%",
             checked, percent);
     vram_write_padded(16, 4, 71, line, KAV_ATTR_TEXT);
 
-    /* FUND-Anzeige im Scan-Bereich (statt auf unterster Zeile umzubrechen) */
-    if (findings > 0UL && status != NULL && status[0] != '\0') {
+    if (status != NULL && status[0] != '\0') {
         line[0] = (char)'F';
         line[1] = (char)'U';
         line[2] = (char)'N';
@@ -315,17 +329,20 @@ int kav_ui_prompt_path(char *buffer, unsigned int buffer_size)
         return 0;
     }
 
+    kav_ui_open_scan_window();
+
     field_col = 18;
     field_width = 57;
     pos = 0U;
     buffer[0] = '\0';
 
-    vram_write_text(14, 4, 71,
-                    "Manueller Pfad / Suchmuster eingeben (Enter = Start, "
-                    "ESC = Zurueck):",
-                    KAV_ATTR_HINT);
+    vram_write_padded(14, 4, 71,
+                      "Manueller Pfad / Suchmuster (Enter = Start, ESC = Zurueck):",
+                      KAV_ATTR_HINT);
     vram_write_text(15, 4, 14, "Pfad/Muster: ", KAV_ATTR_TEXT);
     vram_write_padded(15, field_col, field_width, "", KAV_ATTR_INPUT);
+    vram_write_padded(16, 4, 71, "", KAV_ATTR_TEXT);
+    vram_write_padded(17, 4, 71, "", KAV_ATTR_TEXT);
     vram_write_padded(21, 4, 71,
                       "Beispiele: D:\\*.*, D:\\TOOLS\\*.*, C:\\TEMP\\*.EXE",
                       KAV_ATTR_BG);
@@ -381,10 +398,57 @@ void kav_ui_show_result(const char *title,
                         const char *line1,
                         const char *line2)
 {
+    int r;
+
+    kav_ui_open_scan_window();
+    for (r = 15; r <= 19; ++r) {
+        vram_write_padded(r, 4, 71, "", KAV_ATTR_TEXT);
+    }
     vram_write_padded(14, 4, 71, title != NULL ? title : "", KAV_ATTR_HINT);
     vram_write_padded(20, 4, 71, line1 != NULL ? line1 : "", KAV_ATTR_TEXT);
     vram_write_padded(21, 4, 71, line2 != NULL ? line2 : "", KAV_ATTR_HINT);
+    bios_set_cursor_shape(0x2000U);
     (void)getch();
+}
+
+int kav_ui_confirm_scan(const char *drive_letter_str)
+{
+    int ch;
+    char msg[80];
+
+    if (drive_letter_str == NULL) {
+        return 0;
+    }
+
+    vram_write_padded(4, 4, 71, "Laufwerk bereit. Scan jetzt starten?",
+                      KAV_ATTR_HINT);
+    sprintf(msg, "%s Laufwerk. [J]a / [N]ein / [ESC] Abbruch",
+            drive_letter_str);
+    vram_write_padded(5, 4, 71, msg, KAV_ATTR_TEXT);
+    vram_write_padded(6, 4, 71, "Warte auf Eingabe...", KAV_ATTR_TEXT);
+    vram_write_padded(7, 4, 71, "", KAV_ATTR_TEXT);
+    vram_write_padded(8, 4, 71, "", KAV_ATTR_TEXT);
+    vram_write_padded(9, 4, 71, "", KAV_ATTR_TEXT);
+    vram_write_padded(10, 4, 71, "", KAV_ATTR_TEXT);
+
+    bios_set_cursor_shape(0x2000U);
+
+    for (;;) {
+        ch = getch();
+        if (ch == 0 || ch == 0xE0) {
+            (void)getch();
+            continue;
+        }
+        if (ch == 27) {
+            return 0;
+        }
+        if (ch == 'J' || ch == 'j' || ch == '\r' || ch == '\n') {
+            return 1;
+        }
+        if (ch == 'N' || ch == 'n') {
+            return 0;
+        }
+    }
 }
 
 void kav_ui_set_database_line(const char *db_path, int in_xms,
@@ -393,6 +457,7 @@ void kav_ui_set_database_line(const char *db_path, int in_xms,
     char line[80];
     const char *mem;
     unsigned int len;
+    int col;
 
     mem = in_xms ? "XMS" : "RAM";
     if (db_path != NULL && db_path[0] != '\0') {
@@ -402,14 +467,17 @@ void kav_ui_set_database_line(const char *db_path, int in_xms,
         sprintf(line, "DB-Zugriff:(rb) [keine DB geladen]       Wahl:[0-4]");
     }
 
-    /* Auf maximal 76 Zeichen kuerzen (Spalte 2..77 auf Zeile 23) */
-    len = 0;
-    while (len < 76U && line[len] != '\0') {
+    len = 0U;
+    while (len < 74U && line[len] != '\0') {
         ++len;
     }
     line[len] = '\0';
 
-    vram_write_text(23, 2, 76, line, KAV_ATTR_FRAME);
+    col = 1 + (78 - (int)len) / 2;
+    if (col < 3) {
+        col = 3;
+    }
+
+    vram_fill_rect(23, 1, 23, KAV_UI_COLS - 2, ' ', KAV_ATTR_FRAME);
+    vram_write_text(23, col, (int)len, line, KAV_ATTR_FRAME);
 }
-
-
